@@ -1,0 +1,380 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: 'Silkscreen', monospace;
+  --font-body: 'Pixelify Sans', monospace;
+
+  /* Mandatory Stardew Mines + Pokemon Cave Palette */
+  --cave-abyss: #1a120b;
+  --cave-deep: #2c1e14;
+  --stone-dark: #3d3228;
+  --stone-light: #5c4a3a;
+  --wood-dark: #6b4226;
+  --wood-light: #8b5e3c;
+  --lantern-amber: #e8a838;
+  --lantern-gold: #f4c15d;
+  --cream-text: #f5e6c8;
+  --copper-accent: #c47a3a;
+
+  /* Supporting earthen dark/bevel tones strictly inside palette temperature */
+  --pixel-ink: #110b07;
+  --cream-muted: #cbb796;
+  --moss-ok: #7b9a52;
+  --rust-alert: #b54d38;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--cave-abyss);
+  color: var(--cream-text);
+  font-family: var(--font-body);
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: 0.02em;
+}
+
+.font-mono-num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.pixel-canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Subtle cave rock strata + lantern-lit backdrop */
+.cave-wall-bg {
+  background-color: var(--cave-abyss);
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(61, 50, 40, 0.14) 0px,
+      rgba(61, 50, 40, 0.14) 4px,
+      transparent 4px,
+      transparent 16px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(44, 30, 20, 0.35) 0px,
+      rgba(44, 30, 20, 0.35) 12px,
+      rgba(26, 18, 11, 0.4) 12px,
+      rgba(26, 18, 11, 0.4) 24px
+    );
+}
+
+/* Handcrafted old wooden frame around dark worn cave parchment/timber panel */
+.pixel-wood-panel {
+  position: relative;
+  background-color: var(--cave-deep);
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(26, 18, 11, 0.24) 0px,
+      rgba(26, 18, 11, 0.24) 2px,
+      transparent 2px,
+      transparent 10px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(107, 66, 38, 0.08) 0px,
+      rgba(107, 66, 38, 0.08) 6px,
+      transparent 6px,
+      transparent 14px
+    );
+  color: var(--cream-text);
+  border: 3px solid var(--pixel-ink);
+  box-shadow:
+    inset 0 0 0 3px var(--wood-dark),
+    inset 0 0 0 5px var(--wood-light),
+    inset 0 0 0 7px #3c2313,
+    4px 4px 0 var(--pixel-ink);
+}
+
+/* Corner copper rivets on wooden panels */
+.pixel-wood-panel::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  pointer-events: none;
+  z-index: 20;
+  background-image:
+    linear-gradient(180deg, var(--lantern-gold) 0 2px, var(--copper-accent) 2px 4px),
+    linear-gradient(180deg, var(--lantern-gold) 0 2px, var(--copper-accent) 2px 4px),
+    linear-gradient(180deg, var(--lantern-gold) 0 2px, var(--copper-accent) 2px 4px),
+    linear-gradient(180deg, var(--lantern-gold) 0 2px, var(--copper-accent) 2px 4px);
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  background-position:
+    top 0 left 0,
+    top 0 right 0,
+    bottom 0 left 0,
+    bottom 0 right 0;
+}
+
+/* Chiseled stone frame for central mine map viewport */
+.pixel-stone-panel {
+  position: relative;
+  background-color: var(--cave-abyss);
+  color: var(--cream-text);
+  border: 3px solid var(--pixel-ink);
+  box-shadow:
+    inset 0 0 0 3px var(--stone-dark),
+    inset 0 0 0 5px var(--stone-light),
+    inset 0 0 0 7px #251d17,
+    4px 4px 0 var(--pixel-ink);
+}
+
+.pixel-stone-panel::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  pointer-events: none;
+  z-index: 20;
+  background-image:
+    linear-gradient(180deg, var(--copper-accent) 0 2px, var(--stone-dark) 2px 4px),
+    linear-gradient(180deg, var(--copper-accent) 0 2px, var(--stone-dark) 2px 4px),
+    linear-gradient(180deg, var(--copper-accent) 0 2px, var(--stone-dark) 2px 4px),
+    linear-gradient(180deg, var(--copper-accent) 0 2px, var(--stone-dark) 2px 4px);
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  background-position:
+    top 0 left 0,
+    top 0 right 0,
+    bottom 0 left 0,
+    bottom 0 right 0;
+}
+
+/* Wooden plank HUD header/footer beam */
+.pixel-timber-bar {
+  background-color: var(--cave-deep);
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(139, 94, 60, 0.1) 0px,
+      rgba(139, 94, 60, 0.1) 3px,
+      transparent 3px,
+      transparent 18px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(26, 18, 11, 0.35) 0px,
+      rgba(26, 18, 11, 0.35) 2px,
+      transparent 2px,
+      transparent 8px
+    );
+  border-color: var(--wood-dark);
+  box-shadow:
+    inset 0 2px 0 var(--wood-light),
+    inset 0 -2px 0 var(--pixel-ink);
+}
+
+/* Recessed stone/wood inset box (no rounded corners, hard pixel bevel) */
+.pixel-inset-box {
+  background-color: var(--cave-abyss);
+  border: 2px solid var(--pixel-ink);
+  box-shadow:
+    inset 2px 2px 0 #0e0905,
+    inset -1px -1px 0 var(--stone-dark);
+}
+
+/* Pixel Plate Buttons */
+.pixel-btn-lantern {
+  background-color: var(--copper-accent);
+  color: var(--cave-abyss);
+  border: 2px solid var(--pixel-ink);
+  box-shadow:
+    inset 2px 2px 0 var(--lantern-gold),
+    inset -2px -2px 0 #7b451a,
+    2px 2px 0 var(--pixel-ink);
+  transition: none;
+}
+
+.pixel-btn-lantern:hover:not(:disabled) {
+  background-color: var(--lantern-amber);
+  box-shadow:
+    inset 2px 2px 0 var(--lantern-gold),
+    inset -2px -2px 0 #945d1a,
+    2px 2px 0 var(--pixel-ink);
+}
+
+.pixel-btn-lantern:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow:
+    inset 2px 2px 0 #7b451a,
+    inset -1px -1px 0 var(--lantern-gold);
+}
+
+.pixel-btn-lantern:disabled {
+  background-color: var(--stone-dark);
+  color: #8f7f6d;
+  border-color: var(--pixel-ink);
+  box-shadow: inset 2px 2px 0 #4a3d31, inset -2px -2px 0 #261e17;
+  cursor: not-allowed;
+}
+
+.pixel-btn-wood {
+  background-color: var(--wood-dark);
+  color: var(--cream-text);
+  border: 2px solid var(--pixel-ink);
+  box-shadow:
+    inset 2px 2px 0 var(--wood-light),
+    inset -2px -2px 0 #422613,
+    2px 2px 0 var(--pixel-ink);
+  transition: none;
+}
+
+.pixel-btn-wood:hover:not(:disabled) {
+  background-color: #7b4e2e;
+  box-shadow:
+    inset 2px 2px 0 #a3724c,
+    inset -2px -2px 0 #4e2d17,
+    2px 2px 0 var(--pixel-ink);
+}
+
+.pixel-btn-wood:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow:
+    inset 2px 2px 0 #422613,
+    inset -1px -1px 0 var(--wood-light);
+}
+
+.pixel-btn-wood:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pixel-btn-stone {
+  background-color: var(--stone-dark);
+  color: var(--cream-text);
+  border: 2px solid var(--pixel-ink);
+  box-shadow:
+    inset 2px 2px 0 var(--stone-light),
+    inset -2px -2px 0 #261e17,
+    2px 2px 0 var(--pixel-ink);
+  transition: none;
+}
+
+.pixel-btn-stone:hover:not(:disabled) {
+  background-color: #4c3e32;
+  box-shadow:
+    inset 2px 2px 0 #6e5a48,
+    inset -2px -2px 0 #2b221a,
+    2px 2px 0 var(--pixel-ink);
+}
+
+.pixel-btn-stone:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow:
+    inset 2px 2px 0 #261e17,
+    inset -1px -1px 0 var(--stone-light);
+}
+
+.pixel-btn-stone:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pixel-btn-moss {
+  background-color: #536e36;
+  color: var(--cream-text);
+  border: 2px solid var(--pixel-ink);
+  box-shadow:
+    inset 2px 2px 0 #7b9a52,
+    inset -2px -2px 0 #354820,
+    2px 2px 0 var(--pixel-ink);
+  transition: none;
+}
+
+.pixel-btn-moss:hover:not(:disabled) {
+  background-color: #628040;
+}
+
+.pixel-btn-moss:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 #354820;
+}
+
+.pixel-btn-moss:disabled {
+  background-color: var(--stone-dark);
+  color: #8f7f6d;
+  box-shadow: inset 2px 2px 0 #4a3d31, inset -2px -2px 0 #261e17;
+  cursor: not-allowed;
+}
+
+.pixel-btn-rust {
+  background-color: #853526;
+  color: var(--cream-text);
+  border: 2px solid var(--pixel-ink);
+  box-shadow:
+    inset 2px 2px 0 #b54d38,
+    inset -2px -2px 0 #521d14,
+    2px 2px 0 var(--pixel-ink);
+  transition: none;
+}
+
+.pixel-btn-rust:hover:not(:disabled) {
+  background-color: #9b3f2d;
+}
+
+.pixel-btn-rust:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 #521d14;
+}
+
+/* Pixel Inputs */
+.pixel-input {
+  background-color: var(--cave-abyss);
+  color: var(--cream-text);
+  border: 2px solid var(--wood-dark);
+  box-shadow:
+    inset 2px 2px 0 #0d0804,
+    inset -1px -1px 0 var(--stone-dark);
+  outline: none;
+}
+
+.pixel-input:focus {
+  border-color: var(--lantern-amber);
+}
+
+.pixel-input:disabled {
+  opacity: 0.6;
+}
+
+.pixel-divider {
+  border-color: var(--wood-dark);
+}
+
+/* Crisp Pixel Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--cave-abyss);
+  border-left: 1px solid var(--wood-dark);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--wood-dark);
+  border: 1px solid var(--pixel-ink);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--wood-light);
+}
