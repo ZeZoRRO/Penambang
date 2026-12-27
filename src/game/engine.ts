@@ -10,6 +10,7 @@ import {
   ItemId,
   MiningGameState,
   PlatformPlayer,
+  PlayerLobbyEntry,
   PlayerState,
   RollLogEntry,
 } from './types';
@@ -124,9 +125,8 @@ export function createInitialGameState(
   const turnOrder: string[] = [];
 
   const miners = platformPlayers.filter((p) => p.role === 'PLAYER');
-  const orderedParticipants = miners.length > 0 ? miners : platformPlayers;
 
-  orderedParticipants.forEach((p, idx) => {
+  miners.forEach((p, idx) => {
     const spawn = floor.spawnPositions[idx % floor.spawnPositions.length];
     players[p.id] = {
       id: p.id,
@@ -179,12 +179,34 @@ export function syncPartyToState(
   platformPlayers: PlatformPlayer[]
 ): MiningGameState {
   const floor = generateFloor(state.roomSeed, state.floorNumber);
+  const gmIds = new Set(
+    platformPlayers.filter((p) => p.role === 'GM').map((p) => p.id)
+  );
   const miners = platformPlayers.filter((p) => p.role === 'PLAYER');
-  const ordered = miners.length > 0 ? miners : platformPlayers;
-  const nextPlayers: Record<string, PlayerState> = { ...state.players };
+
+  const nextPlayers: Record<string, PlayerState> = {};
+  for (const [id, existing] of Object.entries(state.players)) {
+    if (existing.role === 'GM' || gmIds.has(id)) continue;
+    nextPlayers[id] = existing;
+  }
+
+  const nextLobbyJoined: Record<string, boolean> = {};
+  for (const [id, val] of Object.entries(state.lobbyJoined ?? {})) {
+    if (val && !gmIds.has(id) && nextPlayers[id]?.role !== 'GM') {
+      nextLobbyJoined[id] = true;
+    }
+  }
+
+  const nextLobbyReady: Record<string, boolean> = {};
+  for (const [id, val] of Object.entries(state.lobbyReady ?? {})) {
+    if (val && !gmIds.has(id) && nextPlayers[id]?.role !== 'GM') {
+      nextLobbyReady[id] = true;
+    }
+  }
+
   const nextTurnOrder: string[] = [];
 
-  ordered.forEach((p, idx) => {
+  miners.forEach((p, idx) => {
     nextTurnOrder.push(p.id);
     if (!nextPlayers[p.id]) {
       const spawn = floor.spawnPositions[idx % floor.spawnPositions.length];
@@ -192,7 +214,7 @@ export function syncPartyToState(
         id: p.id,
         name: p.name,
         color: p.color,
-        role: p.role,
+        role: 'PLAYER',
         x: spawn.x,
         y: spawn.y,
         strMod: 1,
@@ -210,10 +232,18 @@ export function syncPartyToState(
         ...nextPlayers[p.id],
         name: p.name,
         color: p.color,
-        role: p.role,
+        role: 'PLAYER',
       };
     }
   });
+
+  // Clean up any joined/ready flags for players who became GM
+  for (const id of Object.keys(nextLobbyJoined)) {
+    if (gmIds.has(id)) delete nextLobbyJoined[id];
+  }
+  for (const id of Object.keys(nextLobbyReady)) {
+    if (gmIds.has(id)) delete nextLobbyReady[id];
+  }
 
   const activeStillValid =
     state.activePlayerId &&
@@ -229,8 +259,8 @@ export function syncPartyToState(
     ...state,
     players: nextPlayers,
     turnOrder: nextTurnOrder,
-    lobbyJoined: state.lobbyJoined ?? {},
-    lobbyReady: state.lobbyReady ?? {},
+    lobbyJoined: nextLobbyJoined,
+    lobbyReady: nextLobbyReady,
     activePlayerId: activeStillValid ? state.activePlayerId : firstEligible,
   };
 }
@@ -248,9 +278,12 @@ export interface WaitingRoomReadiness {
 export function getWaitingRoomReadiness(state: MiningGameState): WaitingRoomReadiness {
   const lobbyJoined = state.lobbyJoined ?? {};
   const lobbyReady = state.lobbyReady ?? {};
-  const joinedIds = state.turnOrder.filter((id) => Boolean(lobbyJoined[id]));
+  const eligibleIds = state.turnOrder.filter(
+    (id) => state.players[id] && state.players[id].role === 'PLAYER'
+  );
+  const joinedIds = eligibleIds.filter((id) => Boolean(lobbyJoined[id]));
   const readyIds = joinedIds.filter((id) => Boolean(lobbyReady[id]));
-  const notJoinedIds = state.turnOrder.filter((id) => !lobbyJoined[id]);
+  const notJoinedIds = eligibleIds.filter((id) => !lobbyJoined[id]);
   const allJoinedReady = joinedIds.length > 0 && readyIds.length === joinedIds.length;
   return {
     joinedIds,
@@ -263,10 +296,113 @@ export function getWaitingRoomReadiness(state: MiningGameState): WaitingRoomRead
   };
 }
 
+export function isLobbyEntryValidForState(
+  entry: PlayerLobbyEntry | undefined,
+  state: MiningGameState
+): entry is PlayerLobbyEntry {
+  if (!entry || entry.role !== 'PLAYER') return false;
+  const normStateCode = normalizeRoomCode(state.roomCode);
+  const normEntryCode = normalizeRoomCode(entry.roomCode);
+  if (!normStateCode || normEntryCode !== normStateCode) return false;
+  if (state.lobbyResetAt && (entry.roomResetAt ?? 0) !== state.lobbyResetAt) return false;
+  return true;
+}
+
+export function applyLobbyEntriesToState(
+  state: MiningGameState,
+  lobbyEntries: Record<string, PlayerLobbyEntry>,
+  platformPlayers: PlatformPlayer[]
+): MiningGameState {
+  const synced = syncPartyToState(state, platformPlayers);
+  if (synced.sessionPhase !== 'waiting') {
+    return synced;
+  }
+
+  const floor = generateFloor(synced.roomSeed, synced.floorNumber);
+  const gmIds = new Set(
+    platformPlayers.filter((p) => p.role === 'GM').map((p) => p.id)
+  );
+  const nextPlayers: Record<string, PlayerState> = { ...synced.players };
+  const nextTurnOrder: string[] = [...synced.turnOrder];
+  const nextJoined: Record<string, boolean> = { ...(synced.lobbyJoined ?? {}) };
+  const nextReady: Record<string, boolean> = { ...(synced.lobbyReady ?? {}) };
+
+  const validEntries = Object.values(lobbyEntries)
+    .filter((entry) => isLobbyEntryValidForState(entry, synced) && !gmIds.has(entry.playerId))
+    .sort((a, b) => a.playerId.localeCompare(b.playerId));
+
+  for (const entry of validEntries) {
+    const pid = entry.playerId;
+    if (!nextPlayers[pid]) {
+      const spawn = floor.spawnPositions[nextTurnOrder.length % floor.spawnPositions.length];
+      nextPlayers[pid] = {
+        id: pid,
+        name: entry.name || 'Penambang',
+        color: entry.color || '#F59E0B',
+        role: 'PLAYER',
+        x: spawn.x,
+        y: spawn.y,
+        strMod: clampModifier(entry.strMod),
+        invMod: clampModifier(entry.invMod),
+        fuel: synced.settings.baseFuel,
+        pickaxeLevel: 0,
+        lampRadiusLevel: 0,
+        lampFuelLevel: 0,
+        stonesBroken: 0,
+        inventory: createEmptyInventory(),
+        roundEnded: false,
+      };
+    } else {
+      nextPlayers[pid] = {
+        ...nextPlayers[pid],
+        name: entry.name || nextPlayers[pid].name,
+        color: entry.color || nextPlayers[pid].color,
+        role: 'PLAYER',
+        strMod: clampModifier(entry.strMod),
+        invMod: clampModifier(entry.invMod),
+      };
+    }
+
+    if (!nextTurnOrder.includes(pid)) {
+      nextTurnOrder.push(pid);
+    }
+
+    if (entry.joined) {
+      nextJoined[pid] = true;
+      nextReady[pid] = Boolean(entry.ready);
+    } else {
+      delete nextJoined[pid];
+      delete nextReady[pid];
+    }
+  }
+
+  // Final strict guarantee: no GM anywhere in waiting roster or readiness maps
+  const cleanOrder = nextTurnOrder.filter((id) => nextPlayers[id]?.role === 'PLAYER' && !gmIds.has(id));
+  const cleanJoined: Record<string, boolean> = {};
+  const cleanReady: Record<string, boolean> = {};
+  for (const id of cleanOrder) {
+    if (nextJoined[id]) {
+      cleanJoined[id] = true;
+      if (nextReady[id]) cleanReady[id] = true;
+    }
+  }
+
+  const activeStillValid = synced.activePlayerId && cleanOrder.includes(synced.activePlayerId);
+  return {
+    ...synced,
+    players: nextPlayers,
+    turnOrder: cleanOrder,
+    lobbyJoined: cleanJoined,
+    lobbyReady: cleanReady,
+    activePlayerId: activeStillValid ? synced.activePlayerId : cleanOrder[0] ?? null,
+  };
+}
+
 export function openFreshWaitingRoom(
   platformPlayers: PlatformPlayer[],
   roomSeed: number,
-  roomCode: string
+  roomCode: string,
+  lobbyResetAt = Date.now()
 ): MiningGameState {
   const fresh = createInitialGameState(platformPlayers, roomSeed, roomCode);
   return {
@@ -274,12 +410,14 @@ export function openFreshWaitingRoom(
     sessionPhase: 'waiting',
     lobbyJoined: {},
     lobbyReady: {},
+    lobbyResetAt,
   };
 }
 
 export function resumeToWaitingRoom(
   state: MiningGameState,
-  platformPlayers: PlatformPlayer[]
+  platformPlayers: PlatformPlayer[],
+  lobbyResetAt = Date.now()
 ): MiningGameState {
   const synced = syncPartyToState(state, platformPlayers);
   return {
@@ -287,6 +425,7 @@ export function resumeToWaitingRoom(
     sessionPhase: 'waiting',
     lobbyJoined: {},
     lobbyReady: {},
+    lobbyResetAt,
   };
 }
 
@@ -296,7 +435,7 @@ export function joinWaitingRoom(
   platformPlayers: PlatformPlayer[]
 ): MiningGameState {
   const synced = syncPartyToState(state, platformPlayers);
-  if (!synced.players[playerId]) {
+  if (!synced.players[playerId] || synced.players[playerId].role === 'GM') {
     return synced;
   }
   return {
@@ -317,7 +456,7 @@ export function setPlayerReady(
   playerId: string,
   ready: boolean
 ): MiningGameState {
-  if (!state.players[playerId]) return state;
+  if (!state.players[playerId] || state.players[playerId].role === 'GM') return state;
   return {
     ...state,
     lobbyJoined: {
@@ -355,18 +494,28 @@ export function startExpeditionFromWaiting(state: MiningGameState): MiningGameSt
   if (!getWaitingRoomReadiness(state).canStart) {
     return state;
   }
+  const cleanOrder = state.turnOrder.filter(
+    (id) => state.players[id] && state.players[id].role === 'PLAYER'
+  );
+  const activeStillValid = state.activePlayerId && cleanOrder.includes(state.activePlayerId);
   return {
     ...state,
     sessionPhase: 'playing',
+    turnOrder: cleanOrder,
+    activePlayerId: activeStillValid ? state.activePlayerId : cleanOrder[0] ?? null,
   };
 }
 
-export function closeWaitingRoomToLobby(state: MiningGameState): MiningGameState {
+export function closeWaitingRoomToLobby(
+  state: MiningGameState,
+  lobbyResetAt = Date.now()
+): MiningGameState {
   return {
     ...state,
     sessionPhase: 'lobby',
     lobbyJoined: {},
     lobbyReady: {},
+    lobbyResetAt,
   };
 }
 

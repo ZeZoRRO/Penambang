@@ -18,7 +18,12 @@ export interface UpgradeCost {
 export const CONFIG = {
   // Owlbear Rodeo metadata & action dimensions
   METADATA_KEY: 'com.yourname.mining-game/state',
+  LOBBY_KEY_PREFIX: 'com.yourname.mining-game/lobby:',
   LOCAL_STORAGE_KEY: 'com.yourname.mining-game/mock-state',
+  MOCK_LOBBY_STORAGE_KEY: 'com.yourname.mining-game/mock-lobby',
+  FULLSCREEN_MODAL_ID: 'com.yourname.mining-game/fullscreen',
+  OBR_LAUNCHER_WIDTH: 340,
+  OBR_LAUNCHER_HEIGHT: 264,
   OBR_POPOVER_WIDTH: 1200,
   OBR_POPOVER_HEIGHT: 760,
 

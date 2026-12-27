@@ -1,7 +1,22 @@
 import OBR, { Player as ObrPlayer } from '@owlbear-rodeo/sdk';
 import { CONFIG } from '../config';
-import { MiningGameState, PlatformPlayer } from '../game/types';
+import { MiningGameState, PlatformPlayer, PlayerLobbyEntry } from '../game/types';
 import { PlatformAdapter } from './PlatformAdapter';
+
+function extractLobbyEntries(
+  metadata: Record<string, unknown>
+): Record<string, PlayerLobbyEntry> {
+  const result: Record<string, PlayerLobbyEntry> = {};
+  for (const [key, val] of Object.entries(metadata)) {
+    if (!key.startsWith(CONFIG.LOBBY_KEY_PREFIX)) continue;
+    if (!val || typeof val !== 'object') continue;
+    const entry = val as PlayerLobbyEntry;
+    if (typeof entry.playerId === 'string' && entry.playerId) {
+      result[entry.playerId] = entry;
+    }
+  }
+  return result;
+}
 
 function mapObrPlayer(p: ObrPlayer): PlatformPlayer {
   return {
@@ -106,12 +121,80 @@ export class OwlbearAdapter implements PlatformAdapter {
     });
   }
 
+  async getLobbyEntries(): Promise<Record<string, PlayerLobbyEntry>> {
+    await this.init();
+    const metadata = await OBR.room.getMetadata();
+    return extractLobbyEntries(metadata as Record<string, unknown>);
+  }
+
+  async setPlayerLobbyEntry(entry: PlayerLobbyEntry): Promise<void> {
+    await this.init();
+    await OBR.room.setMetadata({
+      [`${CONFIG.LOBBY_KEY_PREFIX}${entry.playerId}`]: entry,
+    });
+  }
+
+  async clearLobbyEntries(): Promise<void> {
+    await this.init();
+    const metadata = await OBR.room.getMetadata();
+    const patch: Record<string, undefined> = {};
+    for (const key of Object.keys(metadata)) {
+      if (key.startsWith(CONFIG.LOBBY_KEY_PREFIX)) {
+        patch[key] = undefined;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      await OBR.room.setMetadata(patch);
+    }
+  }
+
+  onLobbyChange(callback: (entries: Record<string, PlayerLobbyEntry>) => void): () => void {
+    return OBR.room.onMetadataChange((metadata) => {
+      callback(extractLobbyEntries(metadata as Record<string, unknown>));
+    });
+  }
+
   async setActionSize(width: number, height: number): Promise<void> {
     await this.init();
     try {
       await Promise.all([OBR.action.setWidth(width), OBR.action.setHeight(height)]);
     } catch {
-      // TODO(verify): Ignore if extension popover resize is restricted in host context
+      // Ignore if extension popover resize is restricted in host context
+    }
+  }
+
+  async openFullscreenModal(): Promise<void> {
+    await this.init();
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', 'fullscreen');
+    await OBR.modal.open({
+      id: CONFIG.FULLSCREEN_MODAL_ID,
+      url: url.toString(),
+      fullScreen: true,
+      hidePaper: true,
+    });
+    try {
+      await OBR.action.close();
+    } catch {
+      // Ignore if popover cannot be closed programmatically
+    }
+  }
+
+  async closeFullscreenModal(): Promise<void> {
+    await this.init();
+    try {
+      await OBR.modal.close(CONFIG.FULLSCREEN_MODAL_ID);
+    } catch {
+      // Ignore if modal is already closed
+    }
+  }
+
+  async closeActionPopover(): Promise<void> {
+    await this.init();
+    try {
+      await OBR.action.close();
+    } catch {
+      // Ignore if popover cannot be closed programmatically
     }
   }
 }

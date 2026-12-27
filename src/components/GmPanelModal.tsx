@@ -417,7 +417,7 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
             <div className="divide-y-2 divide-[#3D3228]">
               {state.turnOrder.map((pid) => {
                 const p = state.players[pid];
-                if (!p) return null;
+                if (!p || p.role === 'GM') return null;
                 const maxFuel = getPlayerMaxFuel(p, state.settings);
                 return (
                   <div key={pid} className="py-4 first:pt-0 last:pb-0">

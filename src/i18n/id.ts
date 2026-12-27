@@ -215,4 +215,11 @@ export const ID_STRINGS = {
   simEmptyWarning: 'Tambahkan minimal 1 item dengan bobot > 0 untuk simulasi.',
   simSubtitle: 'Ubah nama item, ganti persentase, tambah atau hapus drop lalu uji dengan 10.000 lemparan.',
   simNothingLabel: 'Kosong (Nothing)',
+
+  // Extension window launcher & full-screen controls
+  extensionOpenBtn: 'Buka Full Screen',
+  extensionCloseBtn: 'Tutup',
+  extensionCloseWindowLabel: 'Tutup jendela extension',
+  extensionLauncherSubtitle: 'Buka permainan dalam jendela layar penuh.',
+  extensionClosedNotice: 'Jendela extension ditutup. Tekan Buka untuk melanjutkan.',
 } as const;

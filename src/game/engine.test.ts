@@ -4,6 +4,7 @@ import { CONFIG } from '../config';
 import { generateFloor } from './floor';
 import { generateRoomCode, normalizeRoomCode, roomCodeToSeed, tileKey } from './rng';
 import {
+  applyLobbyEntriesToState,
   canApplySimListToSettings,
   closeWaitingRoomToLobby,
   createInitialGameState,
@@ -505,5 +506,134 @@ test('editable drop simulator supports custom lists, normalization, and safe set
   assert.equal(emptySim.normalTotalWeight, 0);
   assert.deepEqual(emptySim.normal, {});
 });
+
+test('GM is never included in player list and atomic lobby entries merge ready state accurately', () => {
+  const gmOnlyParty = [{ id: 'obr-gm', name: 'DungeonMaster', color: '#F59E0B', role: 'GM' as const }];
+  let state = openFreshWaitingRoom(gmOnlyParty, roomCodeToSeed('ABC123'), 'ABC123', 1000);
+
+  // GM alone -> empty turnOrder and empty players map (never falls back to GM)
+  assert.deepEqual(state.turnOrder, []);
+  assert.deepEqual(Object.keys(state.players), []);
+  assert.equal(getWaitingRoomReadiness(state).canStart, false);
+
+  // Legacy polluted state containing GM inside players/turnOrder/lobbyJoined/lobbyReady gets pruned
+  const polluted = {
+    ...state,
+    players: {
+      'obr-gm': {
+        id: 'obr-gm',
+        name: 'DungeonMaster',
+        color: '#F59E0B',
+        role: 'GM' as const,
+        x: 8,
+        y: 12,
+        strMod: 1,
+        invMod: 1,
+        fuel: 20,
+        pickaxeLevel: 0,
+        lampRadiusLevel: 0,
+        lampFuelLevel: 0,
+        stonesBroken: 0,
+        inventory: { tumblestone: 0, ironChunk: 0, shardBiru: 0, shardKuning: 0, shardMerah: 0, shardHijau: 0 },
+        roundEnded: false,
+      },
+    },
+    turnOrder: ['obr-gm'],
+    lobbyJoined: { 'obr-gm': true },
+    lobbyReady: { 'obr-gm': true },
+  };
+
+  // Atomic per-player lobby entries from two players + stale entry + sneaky GM entry
+  const lobbyEntries = {
+    'obr-gm': {
+      roomCode: 'ABC123',
+      roomResetAt: 1000,
+      playerId: 'obr-gm',
+      name: 'DungeonMaster',
+      color: '#F59E0B',
+      role: 'GM' as const,
+      joined: true,
+      ready: true,
+      strMod: 5,
+      invMod: 5,
+      updatedAt: 1100,
+    },
+    'obr-p1': {
+      roomCode: 'ABC123',
+      roomResetAt: 1000,
+      playerId: 'obr-p1',
+      name: 'Andi',
+      color: '#38BDF8',
+      role: 'PLAYER' as const,
+      joined: true,
+      ready: true,
+      strMod: 4,
+      invMod: 2,
+      updatedAt: 1200,
+    },
+    'obr-p2': {
+      roomCode: 'ABC123',
+      roomResetAt: 1000,
+      playerId: 'obr-p2',
+      name: 'Budi',
+      color: '#34D399',
+      role: 'PLAYER' as const,
+      joined: true,
+      ready: false,
+      strMod: 1,
+      invMod: 5,
+      updatedAt: 1201,
+    },
+    'obr-stale': {
+      roomCode: 'ABC123',
+      roomResetAt: 500, // older waiting room session!
+      playerId: 'obr-stale',
+      name: 'Lama',
+      color: '#F472B6',
+      role: 'PLAYER' as const,
+      joined: true,
+      ready: true,
+      strMod: 1,
+      invMod: 1,
+      updatedAt: 501,
+    },
+  };
+
+  // Merge even before OBR.party.getPlayers updates with obr-p2
+  const merged = applyLobbyEntriesToState(polluted, lobbyEntries, [
+    ...gmOnlyParty,
+    { id: 'obr-p1', name: 'Andi', color: '#38BDF8', role: 'PLAYER' as const },
+  ]);
+
+  assert.equal(merged.players['obr-gm'], undefined);
+  assert.equal(merged.turnOrder.includes('obr-gm'), false);
+  assert.equal(merged.players['obr-stale'], undefined);
+  assert.deepEqual(merged.turnOrder.sort(), ['obr-p1', 'obr-p2']);
+  assert.equal(merged.lobbyReady['obr-p1'], true);
+  assert.equal(merged.lobbyReady['obr-p2'], undefined);
+  assert.equal(merged.players['obr-p1'].strMod, 4);
+  assert.equal(merged.players['obr-p2'].invMod, 5);
+  assert.equal(getWaitingRoomReadiness(merged).canStart, false);
+
+  // Now Budi marks ready -> both ready, GM still excluded, GM can start
+  const bothReady = applyLobbyEntriesToState(
+    merged,
+    {
+      ...lobbyEntries,
+      'obr-p2': { ...lobbyEntries['obr-p2'], ready: true, updatedAt: 1300 },
+    },
+    gmOnlyParty
+  );
+  assert.equal(bothReady.players['obr-gm'], undefined);
+  assert.equal(getWaitingRoomReadiness(bothReady).readyCount, 2);
+  assert.equal(getWaitingRoomReadiness(bothReady).canStart, true);
+
+  const started = startExpeditionFromWaiting(bothReady);
+  assert.equal(started.sessionPhase, 'playing');
+  assert.equal(started.turnOrder.includes('obr-gm'), false);
+  assert.equal(started.players['obr-p1'].strMod, 4);
+  assert.equal(started.players['obr-p2'].invMod, 5);
+});
+
 
 

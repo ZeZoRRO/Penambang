@@ -105,6 +105,7 @@ export interface MiningGameState {
   turnOrder: string[];
   lobbyJoined: Record<string, boolean>;
   lobbyReady: Record<string, boolean>;
+  lobbyResetAt?: number;
   activePlayerId: string | null;
   turnMovesLeft: number;
   turnActionsLeft: number;
@@ -113,6 +114,20 @@ export interface MiningGameState {
   stairsApproved: boolean;
   activePing?: MapPing | null;
   rollLog: RollLogEntry[];
+}
+
+export interface PlayerLobbyEntry {
+  roomCode: string;
+  roomResetAt: number;
+  playerId: string;
+  name: string;
+  color: string;
+  role: PlayerRole;
+  joined: boolean;
+  ready: boolean;
+  strMod: number;
+  invMod: number;
+  updatedAt: number;
 }
 
 export type TileKind =

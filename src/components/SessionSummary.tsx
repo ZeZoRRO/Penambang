@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, RotateCcw } from 'lucide-react';
+import { Check, Copy, RotateCcw, X } from 'lucide-react';
 import { formatSessionSummaryText, getMiningLevel } from '../game/engine';
 import { ItemId, MiningGameState } from '../game/types';
 import { ID_STRINGS } from '../i18n/id';
@@ -10,6 +10,7 @@ interface SessionSummaryProps {
   isGm: boolean;
   onStartNewSession: () => void;
   onReturnToGame: () => void;
+  onCloseWindow?: () => void;
 }
 
 const ITEM_ORDER: ItemId[] = [
@@ -26,6 +27,7 @@ export const SessionSummary: React.FC<SessionSummaryProps> = ({
   isGm,
   onStartNewSession,
   onReturnToGame,
+  onCloseWindow,
 }) => {
   const [copied, setCopied] = useState(false);
 
@@ -62,20 +64,33 @@ export const SessionSummary: React.FC<SessionSummaryProps> = ({
               <span className="font-mono-num font-bold text-[#F5E6C8]">{state.checkpointFloor}</span>
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="pixel-btn-lantern font-display inline-flex items-center gap-2 px-4 py-2 text-xs font-bold whitespace-nowrap"
-          >
-            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-            {copied ? ID_STRINGS.copiedSuccess : ID_STRINGS.copySummaryBtn}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="pixel-btn-lantern font-display inline-flex items-center gap-2 px-4 py-2 text-xs font-bold whitespace-nowrap"
+            >
+              {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              {copied ? ID_STRINGS.copiedSuccess : ID_STRINGS.copySummaryBtn}
+            </button>
+            {onCloseWindow && (
+              <button
+                type="button"
+                onClick={onCloseWindow}
+                aria-label={ID_STRINGS.extensionCloseWindowLabel}
+                className="pixel-btn-rust inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold whitespace-nowrap"
+              >
+                <X className="h-4 w-4" />
+                <span>{ID_STRINGS.extensionCloseBtn}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {state.turnOrder.map((id) => {
             const p = state.players[id];
-            if (!p) return null;
+            if (!p || p.role === 'GM') return null;
             const lvl = getMiningLevel(p.stonesBroken);
             return (
               <div key={id} className="pixel-inset-box p-4">

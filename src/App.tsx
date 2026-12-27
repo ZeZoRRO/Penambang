@@ -15,10 +15,12 @@ import {
   VolumeX,
   FlaskConical,
   Trash2,
+  X,
 } from 'lucide-react';
 import { soundEngine } from './audio/sound';
 import { MiningCanvas } from './canvas/MiningCanvas';
 import { DropSimModal } from './components/DropSimModal';
+import { ExtensionLauncher } from './components/ExtensionLauncher';
 import { GmPanelModal } from './components/GmPanelModal';
 import { ImportModal } from './components/ImportModal';
 import { InventoryPanel } from './components/InventoryPanel';
@@ -29,6 +31,7 @@ import { ShopModal } from './components/ShopModal';
 import { TitleScreen } from './components/TitleScreen';
 import { CONFIG } from './config';
 import {
+  applyLobbyEntriesToState,
   clampModifier,
   closeWaitingRoomToLobby,
   createInitialGameState,
@@ -38,8 +41,8 @@ import {
   getLightRadius,
   getPlayerMaxFuel,
   getWaitingRoomReadiness,
+  isLobbyEntryValidForState,
   isStoneBroken,
-  joinWaitingRoom,
   moveActivePlayer,
   openFreshWaitingRoom,
   performInvestigate,
@@ -48,7 +51,6 @@ import {
   resetCurrentFloor,
   resumeToWaitingRoom,
   setMapPing,
-  setPlayerReady,
   shareResources,
   startExpeditionFromWaiting,
   startNewSessionFromCheckpoint,
@@ -65,10 +67,16 @@ import {
   ItemId,
   MiningGameState,
   PlatformPlayer,
+  PlayerLobbyEntry,
   PlayerRole,
 } from './game/types';
 import { ID_STRINGS } from './i18n/id';
 import { getPlatformAdapter } from './platform';
+
+function getViewParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  return new URLSearchParams(window.location.search).get('view');
+}
 
 function checkAutostartParam(): boolean {
   if (typeof window === 'undefined') return false;
@@ -105,6 +113,7 @@ export default function App() {
   const [currentPlayer, setCurrentPlayer] = useState<PlatformPlayer | null>(null);
   const [partyPlayers, setPartyPlayers] = useState<PlatformPlayer[]>([]);
   const [gameState, setGameState] = useState<MiningGameState | null>(null);
+  const [lobbyEntries, setLobbyEntries] = useState<Record<string, PlayerLobbyEntry>>({});
   const [selectedTool, setSelectedTool] = useState<ActionTool>('tambang');
   const [muted, setMuted] = useState(false);
   const [gmShowHp, setGmShowHp] = useState(false);
@@ -121,26 +130,41 @@ export default function App() {
   const [joinedRoomCode, setJoinedRoomCode] = useState<string>('');
   const [headerCodeCopied, setHeaderCodeCopied] = useState(false);
 
+  const viewParam = useMemo(() => getViewParam(), []);
+  const isObrLauncher = !adapter.isMock && viewParam !== 'fullscreen';
+  const [windowOpen, setWindowOpen] = useState<boolean>(() => {
+    if (!adapter.isMock && viewParam !== 'fullscreen') return false;
+    if (adapter.isMock && viewParam === 'launcher') return false;
+    return true;
+  });
+  const [launcherClosedNotice, setLauncherClosedNotice] = useState(false);
+
   const autostartDoneRef = useRef(false);
 
   useEffect(() => {
     let mounted = true;
     let unsubParty: (() => void) | null = null;
     let unsubState: (() => void) | null = null;
+    let unsubLobby: (() => void) | null = null;
 
     (async () => {
       await adapter.init();
-      await adapter.setActionSize(CONFIG.OBR_POPOVER_WIDTH, CONFIG.OBR_POPOVER_HEIGHT);
+      if (isObrLauncher) {
+        await adapter.setActionSize(CONFIG.OBR_LAUNCHER_WIDTH, CONFIG.OBR_LAUNCHER_HEIGHT);
+        return;
+      }
 
-      const [me, party, existingState] = await Promise.all([
+      const [me, party, existingState, existingLobby] = await Promise.all([
         adapter.getCurrentPlayer(),
         adapter.getPartyPlayers(),
         adapter.getState(),
+        adapter.getLobbyEntries(),
       ]);
 
       if (!mounted) return;
       setCurrentPlayer(me);
       setPartyPlayers(party);
+      setLobbyEntries(existingLobby);
       let savedJoined = readJoinedRoomCode(me.id);
 
       let initialState: MiningGameState;
@@ -211,24 +235,63 @@ export default function App() {
           setGameState(fresh);
         }
       });
+
+      unsubLobby = adapter.onLobbyChange((incomingLobby) => {
+        if (!mounted) return;
+        setLobbyEntries(incomingLobby ?? {});
+      });
     })();
 
     return () => {
       mounted = false;
       unsubParty?.();
       unsubState?.();
+      unsubLobby?.();
     };
+  }, [adapter, isObrLauncher]);
+
+  const handleOpenExtensionWindow = useCallback(async () => {
+    setLauncherClosedNotice(false);
+    if (!adapter.isMock) {
+      await adapter.openFullscreenModal();
+    } else {
+      setWindowOpen(true);
+    }
   }, [adapter]);
+
+  const handleCloseExtensionWindow = useCallback(async () => {
+    if (!adapter.isMock) {
+      await adapter.closeFullscreenModal();
+      if (isObrLauncher) {
+        await adapter.closeActionPopover();
+      }
+    } else {
+      setWindowOpen(false);
+      setLauncherClosedNotice(true);
+      setShowGmModal(false);
+      setShowSimModal(false);
+      setShowImportModal(false);
+      setShowShopModal(false);
+      setShowShareModal(false);
+    }
+  }, [adapter, isObrLauncher]);
 
   const viewerRole: PlayerRole = currentPlayer?.role ?? 'PLAYER';
   const viewerId = currentPlayer?.id ?? '';
+
+  const waitingViewState = useMemo(() => {
+    if (!gameState) return null;
+    if (gameState.sessionPhase !== 'waiting') return gameState;
+    return applyLobbyEntriesToState(gameState, lobbyEntries, partyPlayers);
+  }, [gameState, lobbyEntries, partyPlayers]);
 
   const isPlayerGateCleared = Boolean(
     gameState &&
       (viewerRole === 'GM' ||
         (Boolean(gameState.roomCode) &&
           joinedRoomCode === gameState.roomCode &&
-          (gameState.sessionPhase !== 'waiting' || Boolean(gameState.lobbyJoined?.[viewerId]))))
+          (gameState.sessionPhase !== 'waiting' ||
+            Boolean(waitingViewState?.lobbyJoined?.[viewerId]))))
   );
 
   useEffect(() => {
@@ -286,31 +349,46 @@ export default function App() {
     async (rawCode: string) => {
       const code = normalizeRoomCode(rawCode) || generateRoomCode();
       const seed = roomCodeToSeed(code);
-      const next = openFreshWaitingRoom(partyPlayers, seed, code);
+      const freshParty = await adapter.getPartyPlayers();
+      setPartyPlayers(freshParty);
+      await adapter.clearLobbyEntries();
+      setLobbyEntries({});
+      const next = openFreshWaitingRoom(freshParty, seed, code, Date.now());
       setHasSavedProgress(true);
       await commitState(next);
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
     },
-    [partyPlayers, commitState]
+    [adapter, commitState]
   );
 
   const handleGmContinueRoom = useCallback(async () => {
     if (!gameState) return;
-    const latest = (await adapter.getState()) ?? gameState;
-    const next = resumeToWaitingRoom(latest, partyPlayers);
+    const [latest, freshParty] = await Promise.all([
+      adapter.getState(),
+      adapter.getPartyPlayers(),
+    ]);
+    setPartyPlayers(freshParty);
+    await adapter.clearLobbyEntries();
+    setLobbyEntries({});
+    const next = resumeToWaitingRoom(latest ?? gameState, freshParty, Date.now());
     await commitState(next);
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-  }, [adapter, gameState, partyPlayers, commitState]);
+  }, [adapter, gameState, commitState]);
 
   const handleGmStartExpedition = useCallback(async () => {
     if (!gameState) return;
-    const latest = (await adapter.getState()) ?? gameState;
-    if (!getWaitingRoomReadiness(latest).canStart) return;
-    const next = startExpeditionFromWaiting(latest);
+    const [latestRaw, freshLobby, freshParty] = await Promise.all([
+      adapter.getState(),
+      adapter.getLobbyEntries(),
+      adapter.getPartyPlayers(),
+    ]);
+    const merged = applyLobbyEntriesToState(latestRaw ?? gameState, freshLobby, freshParty);
+    if (!getWaitingRoomReadiness(merged).canStart) return;
+    const next = startExpeditionFromWaiting(merged);
     soundEngine.playUpgrade();
     await commitState(next);
     if (document.activeElement instanceof HTMLElement) {
@@ -321,7 +399,9 @@ export default function App() {
   const handleGmCloseWaitingRoom = useCallback(async () => {
     if (!gameState) return;
     const latest = (await adapter.getState()) ?? gameState;
-    await commitState(closeWaitingRoomToLobby(latest));
+    await adapter.clearLobbyEntries();
+    setLobbyEntries({});
+    await commitState(closeWaitingRoomToLobby(latest, Date.now()));
   }, [adapter, gameState, commitState]);
 
   const handlePlayerJoinRoom = useCallback(
@@ -330,24 +410,49 @@ export default function App() {
       if (!code) {
         return { ok: false, error: ID_STRINGS.roomErrorEmpty };
       }
-      const latest = (await adapter.getState()) ?? gameState;
-      const latestRoomCode = normalizeRoomCode(latest?.roomCode ?? '');
-      if (!latest || !latestRoomCode || latest.sessionPhase === 'lobby') {
+      const [latest, freshLobby, me, freshParty] = await Promise.all([
+        adapter.getState(),
+        adapter.getLobbyEntries(),
+        adapter.getCurrentPlayer(),
+        adapter.getPartyPlayers(),
+      ]);
+      const baseState = latest ?? gameState;
+      const latestRoomCode = normalizeRoomCode(baseState?.roomCode ?? '');
+      if (!baseState || !latestRoomCode || baseState.sessionPhase === 'lobby') {
         return { ok: false, error: ID_STRINGS.roomErrorNotOpen };
       }
       if (code !== latestRoomCode) {
         return { ok: false, error: ID_STRINGS.roomErrorMismatch };
       }
 
-      writeJoinedRoomCode(viewerId, code);
+      writeJoinedRoomCode(me.id, code);
       setJoinedRoomCode(code);
-      if (latest.sessionPhase === 'waiting') {
-        const joinedState = joinWaitingRoom(latest, viewerId, partyPlayers);
-        await commitState(joinedState);
-      } else {
-        const synced = syncPartyToState(latest, partyPlayers);
-        if (synced !== latest) {
-          await commitState(synced);
+      if (me.role !== 'GM') {
+        if (baseState.sessionPhase === 'waiting') {
+          const prevEntry = isLobbyEntryValidForState(freshLobby[me.id], baseState)
+            ? freshLobby[me.id]
+            : undefined;
+          const basePlayer = baseState.players[me.id];
+          const entry: PlayerLobbyEntry = {
+            roomCode: latestRoomCode,
+            roomResetAt: baseState.lobbyResetAt ?? 0,
+            playerId: me.id,
+            name: me.name,
+            color: me.color,
+            role: 'PLAYER',
+            joined: true,
+            ready: prevEntry ? prevEntry.ready : false,
+            strMod: prevEntry ? prevEntry.strMod : basePlayer?.strMod ?? 1,
+            invMod: prevEntry ? prevEntry.invMod : basePlayer?.invMod ?? 1,
+            updatedAt: Date.now(),
+          };
+          setLobbyEntries((prev) => ({ ...prev, [me.id]: entry }));
+          await adapter.setPlayerLobbyEntry(entry);
+        } else {
+          const synced = syncPartyToState(baseState, freshParty);
+          if (synced !== baseState) {
+            await commitState(synced);
+          }
         }
       }
       if (document.activeElement instanceof HTMLElement) {
@@ -355,25 +460,85 @@ export default function App() {
       }
       return { ok: true };
     },
-    [adapter, gameState, viewerId, partyPlayers, commitState]
+    [adapter, gameState, commitState]
   );
 
   const handlePlayerToggleReady = useCallback(async () => {
-    if (!gameState || !viewerId) return;
-    const latest = (await adapter.getState()) ?? gameState;
-    if (latest.sessionPhase !== 'waiting') return;
-    const currentReady = Boolean(latest.lobbyReady?.[viewerId]);
-    const next = setPlayerReady(latest, viewerId, !currentReady);
+    if (!gameState) return;
+    const [latestRaw, freshLobby, me] = await Promise.all([
+      adapter.getState(),
+      adapter.getLobbyEntries(),
+      adapter.getCurrentPlayer(),
+    ]);
+    const latest = latestRaw ?? gameState;
+    if (latest.sessionPhase !== 'waiting' || me.role === 'GM') return;
+    const prevEntry = isLobbyEntryValidForState(freshLobby[me.id], latest)
+      ? freshLobby[me.id]
+      : undefined;
+    const basePlayer = latest.players[me.id];
+    const currentReady = prevEntry
+      ? Boolean(prevEntry.ready)
+      : Boolean(latest.lobbyReady?.[me.id]);
+    const entry: PlayerLobbyEntry = {
+      roomCode: normalizeRoomCode(latest.roomCode),
+      roomResetAt: latest.lobbyResetAt ?? 0,
+      playerId: me.id,
+      name: me.name,
+      color: me.color,
+      role: 'PLAYER',
+      joined: true,
+      ready: !currentReady,
+      strMod: prevEntry ? prevEntry.strMod : basePlayer?.strMod ?? 1,
+      invMod: prevEntry ? prevEntry.invMod : basePlayer?.invMod ?? 1,
+      updatedAt: Date.now(),
+    };
+    setLobbyEntries((prev) => ({ ...prev, [me.id]: entry }));
     soundEngine.playShare();
-    await commitState(next);
-  }, [adapter, gameState, viewerId, commitState]);
+    await adapter.setPlayerLobbyEntry(entry);
+  }, [adapter, gameState]);
 
   const handleUpdateWaitingModifier = useCallback(
     async (playerId: string, field: 'strMod' | 'invMod', value: number) => {
       if (!gameState) return;
-      const latest = (await adapter.getState()) ?? gameState;
-      const next = updatePlayerModifiers(latest, playerId, { [field]: value });
-      await commitState(next);
+      const [latestRaw, freshLobby, freshParty] = await Promise.all([
+        adapter.getState(),
+        adapter.getLobbyEntries(),
+        adapter.getPartyPlayers(),
+      ]);
+      const latest = latestRaw ?? gameState;
+      const clamped = clampModifier(value);
+      if (latest.sessionPhase === 'waiting') {
+        const partyMember = freshParty.find((p) => p.id === playerId);
+        const existingPlayer = latest.players[playerId];
+        if ((partyMember?.role ?? existingPlayer?.role) === 'GM') return;
+        const prevEntry = isLobbyEntryValidForState(freshLobby[playerId], latest)
+          ? freshLobby[playerId]
+          : undefined;
+        const entry: PlayerLobbyEntry = {
+          roomCode: normalizeRoomCode(latest.roomCode),
+          roomResetAt: latest.lobbyResetAt ?? 0,
+          playerId,
+          name: prevEntry?.name ?? partyMember?.name ?? existingPlayer?.name ?? 'Penambang',
+          color: prevEntry?.color ?? partyMember?.color ?? existingPlayer?.color ?? '#F59E0B',
+          role: 'PLAYER',
+          joined: prevEntry ? prevEntry.joined : Boolean(latest.lobbyJoined?.[playerId]),
+          ready: prevEntry ? prevEntry.ready : Boolean(latest.lobbyReady?.[playerId]),
+          strMod:
+            field === 'strMod'
+              ? clamped
+              : prevEntry?.strMod ?? existingPlayer?.strMod ?? 1,
+          invMod:
+            field === 'invMod'
+              ? clamped
+              : prevEntry?.invMod ?? existingPlayer?.invMod ?? 1,
+          updatedAt: Date.now(),
+        };
+        setLobbyEntries((prev) => ({ ...prev, [playerId]: entry }));
+        await adapter.setPlayerLobbyEntry(entry);
+      } else {
+        const next = updatePlayerModifiers(latest, playerId, { [field]: clamped });
+        await commitState(next);
+      }
     },
     [adapter, gameState, commitState]
   );
@@ -486,6 +651,7 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isObrLauncher || !windowOpen) return;
       if (!gameState || gameState.sessionPhase !== 'playing' || !isPlayerGateCleared) return;
       if (showImportModal || showShopModal || showShareModal || showGmModal || showSimModal) return;
       const target = e.target as HTMLElement | null;
@@ -522,7 +688,18 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, isPlayerGateCleared, showImportModal, showShopModal, showShareModal, showGmModal, showSimModal, handleMove]);
+  }, [isObrLauncher, windowOpen, gameState, isPlayerGateCleared, showImportModal, showShopModal, showShareModal, showGmModal, showSimModal, handleMove]);
+
+  if (isObrLauncher || !windowOpen) {
+    return (
+      <ExtensionLauncher
+        compact={isObrLauncher}
+        isClosedNotice={launcherClosedNotice}
+        onOpen={handleOpenExtensionWindow}
+        onClose={handleCloseExtensionWindow}
+      />
+    );
+  }
 
   if (!gameState || !currentPlayer) {
     return (
@@ -609,9 +786,18 @@ export default function App() {
     return (
       <div className="flex h-full w-full flex-col">
         {renderDevBar()}
-        <div className="min-h-0 flex-1">
+        <div className="relative min-h-0 flex-1">
+          <button
+            type="button"
+            onClick={handleCloseExtensionWindow}
+            aria-label={ID_STRINGS.extensionCloseWindowLabel}
+            className="pixel-btn-rust absolute right-4 top-4 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>{ID_STRINGS.extensionCloseBtn}</span>
+          </button>
           <TitleScreen
-            state={gameState}
+            state={waitingViewState ?? gameState}
             floor={floor}
             viewerId={viewerId}
             viewerRole={viewerRole}
@@ -658,6 +844,7 @@ export default function App() {
               commitState({ ...gameState, sessionPhase: 'playing' })
             }
             onStartNewSession={() => commitState(startNewSessionFromCheckpoint(gameState))}
+            onCloseWindow={handleCloseExtensionWindow}
           />
         </div>
         {showSimModal && viewerRole === 'GM' && (
@@ -790,7 +977,7 @@ export default function App() {
         <div className="flex flex-wrap items-center gap-1.5" aria-label="Urutan Giliran Pemain">
           {gameState.turnOrder.map((pid) => {
             const p = gameState.players[pid];
-            if (!p) return null;
+            if (!p || p.role === 'GM') return null;
             const isActive = pid === gameState.activePlayerId;
             return (
               <div
@@ -850,6 +1037,20 @@ export default function App() {
             className="pixel-btn-stone p-1.5"
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              handleCloseExtensionWindow();
+            }}
+            aria-label={ID_STRINGS.extensionCloseWindowLabel}
+            className="pixel-btn-rust inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>{ID_STRINGS.extensionCloseBtn}</span>
           </button>
         </div>
       </header>

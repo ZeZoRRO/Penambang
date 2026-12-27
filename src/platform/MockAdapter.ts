@@ -1,14 +1,19 @@
 import { CONFIG } from '../config';
-import { MiningGameState, PlatformPlayer, PlayerRole } from '../game/types';
+import { MiningGameState, PlatformPlayer, PlayerLobbyEntry, PlayerRole } from '../game/types';
 import { PlatformAdapter } from './PlatformAdapter';
 
 const ACTOR_STORAGE_KEY = 'com.yourname.mining-game/mock-actor';
 const ROLE_STORAGE_KEY = 'com.yourname.mining-game/mock-role';
 const SYNC_CHANNEL_NAME = 'com.yourname.mining-game/mock-sync';
 
+type SyncMessage =
+  | { kind: 'state'; payload: MiningGameState | null }
+  | { kind: 'lobby'; payload: Record<string, PlayerLobbyEntry> };
+
 export class MockAdapter implements PlatformAdapter {
   readonly isMock = true;
   private stateListeners = new Set<(state: MiningGameState | null) => void>();
+  private lobbyListeners = new Set<(entries: Record<string, PlayerLobbyEntry>) => void>();
   private partyListeners = new Set<(players: PlatformPlayer[]) => void>();
   private currentActorId: string;
   private roleOverride: PlayerRole | null;
@@ -27,13 +32,24 @@ export class MockAdapter implements PlatformAdapter {
       window.addEventListener('storage', (ev) => {
         if (ev.key === CONFIG.LOCAL_STORAGE_KEY) {
           this.notifyState();
+        } else if (ev.key === CONFIG.MOCK_LOBBY_STORAGE_KEY) {
+          this.notifyLobby();
         }
       });
       if (typeof BroadcastChannel !== 'undefined') {
         try {
           this.channel = new BroadcastChannel(SYNC_CHANNEL_NAME);
           this.channel.onmessage = (ev) => {
-            this.notifyState(ev.data ?? null);
+            const msg = ev.data as SyncMessage | MiningGameState | null;
+            if (msg && typeof msg === 'object' && 'kind' in msg) {
+              if (msg.kind === 'lobby') {
+                this.notifyLobby(msg.payload ?? {});
+              } else {
+                this.notifyState(msg.payload ?? null);
+              }
+            } else {
+              this.notifyState((msg as MiningGameState | null) ?? null);
+            }
           };
         } catch {
           this.channel = null;
@@ -97,7 +113,7 @@ export class MockAdapter implements PlatformAdapter {
   async setState(state: MiningGameState): Promise<void> {
     this.safeWriteStorage(CONFIG.LOCAL_STORAGE_KEY, JSON.stringify(state));
     try {
-      this.channel?.postMessage(state);
+      this.channel?.postMessage({ kind: 'state', payload: state } satisfies SyncMessage);
     } catch {
       // Ignore BroadcastChannel errors
     }
@@ -111,7 +127,68 @@ export class MockAdapter implements PlatformAdapter {
     };
   }
 
+  async getLobbyEntries(): Promise<Record<string, PlayerLobbyEntry>> {
+    const raw = this.safeReadStorage(CONFIG.MOCK_LOBBY_STORAGE_KEY);
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw) as Record<string, PlayerLobbyEntry>;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  async setPlayerLobbyEntry(entry: PlayerLobbyEntry): Promise<void> {
+    const current = await this.getLobbyEntries();
+    const next: Record<string, PlayerLobbyEntry> = {
+      ...current,
+      [entry.playerId]: entry,
+    };
+    this.safeWriteStorage(CONFIG.MOCK_LOBBY_STORAGE_KEY, JSON.stringify(next));
+    try {
+      this.channel?.postMessage({ kind: 'lobby', payload: next } satisfies SyncMessage);
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+    this.notifyLobby(next);
+  }
+
+  async clearLobbyEntries(): Promise<void> {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(CONFIG.MOCK_LOBBY_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+    try {
+      this.channel?.postMessage({ kind: 'lobby', payload: {} } satisfies SyncMessage);
+    } catch {
+      // Ignore
+    }
+    this.notifyLobby({});
+  }
+
+  onLobbyChange(callback: (entries: Record<string, PlayerLobbyEntry>) => void): () => void {
+    this.lobbyListeners.add(callback);
+    return () => {
+      this.lobbyListeners.delete(callback);
+    };
+  }
+
   async setActionSize(_width: number, _height: number): Promise<void> {
+    return;
+  }
+
+  async openFullscreenModal(): Promise<void> {
+    return;
+  }
+
+  async closeFullscreenModal(): Promise<void> {
+    return;
+  }
+
+  async closeActionPopover(): Promise<void> {
     return;
   }
 
@@ -135,6 +212,7 @@ export class MockAdapter implements PlatformAdapter {
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(CONFIG.LOCAL_STORAGE_KEY);
+        localStorage.removeItem(CONFIG.MOCK_LOBBY_STORAGE_KEY);
       }
       if (typeof sessionStorage !== 'undefined') {
         Object.keys(sessionStorage)
@@ -145,10 +223,12 @@ export class MockAdapter implements PlatformAdapter {
       // Ignore
     }
     try {
-      this.channel?.postMessage(null);
+      this.channel?.postMessage({ kind: 'state', payload: null } satisfies SyncMessage);
+      this.channel?.postMessage({ kind: 'lobby', payload: {} } satisfies SyncMessage);
     } catch {
       // Ignore
     }
+    this.notifyLobby({});
     this.notifyState(null);
   }
 
@@ -156,6 +236,13 @@ export class MockAdapter implements PlatformAdapter {
     const state = explicitState !== undefined ? explicitState : await this.getState();
     for (const cb of this.stateListeners) {
       cb(state);
+    }
+  }
+
+  private async notifyLobby(explicitEntries?: Record<string, PlayerLobbyEntry>): Promise<void> {
+    const entries = explicitEntries !== undefined ? explicitEntries : await this.getLobbyEntries();
+    for (const cb of this.lobbyListeners) {
+      cb(entries);
     }
   }
 

@@ -259,13 +259,25 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </div>
 
                   <div className="pixel-inset-box max-h-[220px] divide-y-2 divide-[#3D3228] overflow-y-auto">
-                    {state.turnOrder.map((pid) => {
-                      const p = state.players[pid];
-                      if (!p) return null;
-                      const isJoined = Boolean(state.lobbyJoined?.[pid]);
-                      const isReady = isJoined && Boolean(state.lobbyReady?.[pid]);
-                      const isMe = pid === viewerId;
-                      const canEditThisPlayer = viewerRole === 'GM' || (isMe && isJoined);
+                    {(() => {
+                      const minerIds = state.turnOrder.filter((pid) => {
+                        const p = state.players[pid];
+                        return Boolean(p) && p.role !== 'GM';
+                      });
+                      if (minerIds.length === 0) {
+                        return (
+                          <div className="px-3 py-5 text-center text-xs text-[#CBB796]">
+                            {ID_STRINGS.waitingNeedJoinNotice}
+                          </div>
+                        );
+                      }
+                      return minerIds.map((pid) => {
+                        const p = state.players[pid];
+                        if (!p) return null;
+                        const isJoined = Boolean(state.lobbyJoined?.[pid]);
+                        const isReady = isJoined && Boolean(state.lobbyReady?.[pid]);
+                        const isMe = pid === viewerId;
+                        const canEditThisPlayer = viewerRole === 'GM' || (isMe && isJoined);
 
                       return (
                         <div
@@ -352,7 +364,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                           </div>
                         </div>
                       );
-                    })}
+                      });
+                    })()}
                   </div>
                 </div>
 
