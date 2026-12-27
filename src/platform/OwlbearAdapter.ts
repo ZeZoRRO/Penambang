@@ -1,6 +1,11 @@
 import OBR, { Player as ObrPlayer } from '@owlbear-rodeo/sdk';
 import { CONFIG } from '../config';
-import { MiningGameState, PlatformPlayer, PlayerLobbyEntry } from '../game/types';
+import {
+  MiningGameState,
+  PlatformPlayer,
+  PlayerLobbyEntry,
+  SyncBroadcastMessage,
+} from '../game/types';
 import { PlatformAdapter } from './PlatformAdapter';
 
 function extractLobbyEntries(
@@ -105,9 +110,13 @@ export class OwlbearAdapter implements PlatformAdapter {
 
   async setState(state: MiningGameState): Promise<void> {
     await this.init();
-    await OBR.room.setMetadata({
-      [CONFIG.METADATA_KEY]: state,
-    });
+    try {
+      await OBR.room.setMetadata({
+        [CONFIG.METADATA_KEY]: state,
+      });
+    } catch {
+      // Non-GM players may lack room metadata write permission; state still syncs via OBR.broadcast
+    }
   }
 
   onStateChange(callback: (state: MiningGameState | null) => void): () => void {
@@ -129,28 +138,61 @@ export class OwlbearAdapter implements PlatformAdapter {
 
   async setPlayerLobbyEntry(entry: PlayerLobbyEntry): Promise<void> {
     await this.init();
-    await OBR.room.setMetadata({
-      [`${CONFIG.LOBBY_KEY_PREFIX}${entry.playerId}`]: entry,
+    try {
+      await OBR.room.setMetadata({
+        [`${CONFIG.LOBBY_KEY_PREFIX}${entry.playerId}`]: entry,
+      });
+    } catch {
+      // Non-GM players may lack room metadata write permission; lobby entry also syncs via broadcast
+    }
+    await this.sendSyncMessage({
+      kind: 'lobby_entry',
+      entry,
+      senderId: entry.playerId,
     });
   }
 
   async clearLobbyEntries(): Promise<void> {
     await this.init();
-    const metadata = await OBR.room.getMetadata();
-    const patch: Record<string, undefined> = {};
-    for (const key of Object.keys(metadata)) {
-      if (key.startsWith(CONFIG.LOBBY_KEY_PREFIX)) {
-        patch[key] = undefined;
+    try {
+      const metadata = await OBR.room.getMetadata();
+      const patch: Record<string, undefined> = {};
+      for (const key of Object.keys(metadata)) {
+        if (key.startsWith(CONFIG.LOBBY_KEY_PREFIX)) {
+          patch[key] = undefined;
+        }
       }
-    }
-    if (Object.keys(patch).length > 0) {
-      await OBR.room.setMetadata(patch);
+      if (Object.keys(patch).length > 0) {
+        await OBR.room.setMetadata(patch);
+      }
+    } catch {
+      // Ignore if restricted
     }
   }
 
   onLobbyChange(callback: (entries: Record<string, PlayerLobbyEntry>) => void): () => void {
     return OBR.room.onMetadataChange((metadata) => {
       callback(extractLobbyEntries(metadata as Record<string, unknown>));
+    });
+  }
+
+  async sendSyncMessage(message: SyncBroadcastMessage): Promise<void> {
+    await this.init();
+    try {
+      await OBR.broadcast.sendMessage(CONFIG.SYNC_BROADCAST_CHANNEL, message, {
+        destination: 'REMOTE',
+      });
+    } catch {
+      // Ignore transient broadcast errors
+    }
+  }
+
+  onSyncMessage(callback: (message: SyncBroadcastMessage) => void): () => void {
+    return OBR.broadcast.onMessage(CONFIG.SYNC_BROADCAST_CHANNEL, (event) => {
+      const data = event.data as SyncBroadcastMessage | null;
+      if (data && typeof data === 'object' && 'kind' in data) {
+        callback(data);
+      }
     });
   }
 

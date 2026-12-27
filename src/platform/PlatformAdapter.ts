@@ -1,4 +1,10 @@
-import { MiningGameState, PlatformPlayer, PlayerLobbyEntry, PlayerRole } from '../game/types';
+import {
+  MiningGameState,
+  PlatformPlayer,
+  PlayerLobbyEntry,
+  PlayerRole,
+  SyncBroadcastMessage,
+} from '../game/types';
 
 export interface PlatformAdapter {
   readonly isMock: boolean;
@@ -13,6 +19,8 @@ export interface PlatformAdapter {
   setPlayerLobbyEntry(entry: PlayerLobbyEntry): Promise<void>;
   clearLobbyEntries(): Promise<void>;
   onLobbyChange(callback: (entries: Record<string, PlayerLobbyEntry>) => void): () => void;
+  sendSyncMessage(message: SyncBroadcastMessage): Promise<void>;
+  onSyncMessage(callback: (message: SyncBroadcastMessage) => void): () => void;
   setActionSize(width: number, height: number): Promise<void>;
   openFullscreenModal(): Promise<void>;
   closeFullscreenModal(): Promise<void>;

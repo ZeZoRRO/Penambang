@@ -1,5 +1,11 @@
 import { CONFIG } from '../config';
-import { MiningGameState, PlatformPlayer, PlayerLobbyEntry, PlayerRole } from '../game/types';
+import {
+  MiningGameState,
+  PlatformPlayer,
+  PlayerLobbyEntry,
+  PlayerRole,
+  SyncBroadcastMessage,
+} from '../game/types';
 import { PlatformAdapter } from './PlatformAdapter';
 
 const ACTOR_STORAGE_KEY = 'com.yourname.mining-game/mock-actor';
@@ -8,12 +14,14 @@ const SYNC_CHANNEL_NAME = 'com.yourname.mining-game/mock-sync';
 
 type SyncMessage =
   | { kind: 'state'; payload: MiningGameState | null }
-  | { kind: 'lobby'; payload: Record<string, PlayerLobbyEntry> };
+  | { kind: 'lobby'; payload: Record<string, PlayerLobbyEntry> }
+  | { kind: 'sync'; payload: SyncBroadcastMessage };
 
 export class MockAdapter implements PlatformAdapter {
   readonly isMock = true;
   private stateListeners = new Set<(state: MiningGameState | null) => void>();
   private lobbyListeners = new Set<(entries: Record<string, PlayerLobbyEntry>) => void>();
+  private syncListeners = new Set<(message: SyncBroadcastMessage) => void>();
   private partyListeners = new Set<(players: PlatformPlayer[]) => void>();
   private currentActorId: string;
   private roleOverride: PlayerRole | null;
@@ -44,6 +52,8 @@ export class MockAdapter implements PlatformAdapter {
             if (msg && typeof msg === 'object' && 'kind' in msg) {
               if (msg.kind === 'lobby') {
                 this.notifyLobby(msg.payload ?? {});
+              } else if (msg.kind === 'sync') {
+                this.notifySync(msg.payload);
               } else {
                 this.notifyState(msg.payload ?? null);
               }
@@ -176,6 +186,21 @@ export class MockAdapter implements PlatformAdapter {
     };
   }
 
+  async sendSyncMessage(message: SyncBroadcastMessage): Promise<void> {
+    try {
+      this.channel?.postMessage({ kind: 'sync', payload: message } satisfies SyncMessage);
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+
+  onSyncMessage(callback: (message: SyncBroadcastMessage) => void): () => void {
+    this.syncListeners.add(callback);
+    return () => {
+      this.syncListeners.delete(callback);
+    };
+  }
+
   async setActionSize(_width: number, _height: number): Promise<void> {
     return;
   }
@@ -243,6 +268,12 @@ export class MockAdapter implements PlatformAdapter {
     const entries = explicitEntries !== undefined ? explicitEntries : await this.getLobbyEntries();
     for (const cb of this.lobbyListeners) {
       cb(entries);
+    }
+  }
+
+  private notifySync(message: SyncBroadcastMessage): void {
+    for (const cb of this.syncListeners) {
+      cb(message);
     }
   }
 

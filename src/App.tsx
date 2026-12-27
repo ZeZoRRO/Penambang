@@ -32,6 +32,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { CONFIG } from './config';
 import {
   applyLobbyEntriesToState,
+  applyPlayerMovePacket,
   clampModifier,
   closeWaitingRoomToLobby,
   createInitialGameState,
@@ -42,17 +43,21 @@ import {
   getPlayerMaxFuel,
   getTurnControlPermissions,
   getWaitingRoomReadiness,
+  hasStairsHintDiscovered,
+  isIncomingStateNewer,
   isLobbyEntryValidForState,
-  isStoneBroken,
+  isStairsRevealed,
   moveActivePlayer,
   openFreshWaitingRoom,
   performInvestigate,
   performMine,
+  pickNewerState,
   purchaseUpgrade,
   resetCurrentFloor,
   resumeToWaitingRoom,
   setMapPing,
   shareResources,
+  stampStateRevision,
   startExpeditionFromWaiting,
   startNewSessionFromCheckpoint,
   syncPartyToState,
@@ -69,6 +74,7 @@ import {
   MiningGameState,
   PlatformPlayer,
   PlayerLobbyEntry,
+  PlayerMovePacket,
   PlayerRole,
 } from './game/types';
 import { ID_STRINGS } from './i18n/id';
@@ -141,12 +147,100 @@ export default function App() {
   const [launcherClosedNotice, setLauncherClosedNotice] = useState(false);
 
   const autostartDoneRef = useRef(false);
+  const latestStateRef = useRef<MiningGameState | null>(null);
+  const currentPlayerRef = useRef<PlatformPlayer | null>(null);
+  const latestLobbyRef = useRef<Record<string, PlayerLobbyEntry>>({});
+  const pendingPersistRef = useRef<MiningGameState | null>(null);
+  const persistTimerRef = useRef<number | null>(null);
+  const persistLoopRef = useRef<Promise<void> | null>(null);
+
+  currentPlayerRef.current = currentPlayer;
+
+  const normalizeState = useCallback(
+    (raw: MiningGameState): MiningGameState => ({
+      ...raw,
+      roomCode: normalizeRoomCode(raw.roomCode ?? ''),
+      lobbyJoined: raw.lobbyJoined ?? {},
+      lobbyReady: raw.lobbyReady ?? {},
+    }),
+    []
+  );
+
+  const drainPersistQueue = useCallback((): Promise<void> => {
+    if (persistLoopRef.current) return persistLoopRef.current;
+    const loop = (async () => {
+      try {
+        while (pendingPersistRef.current) {
+          const next = pendingPersistRef.current;
+          pendingPersistRef.current = null;
+          await adapter.setState(next);
+        }
+      } finally {
+        persistLoopRef.current = null;
+        if (pendingPersistRef.current) {
+          void drainPersistQueue();
+        }
+      }
+    })();
+    persistLoopRef.current = loop;
+    return loop;
+  }, [adapter]);
+
+  const schedulePersist = useCallback(
+    (state: MiningGameState, immediate = false) => {
+      const me = currentPlayerRef.current;
+      const canPersist = me?.role === 'GM' || adapter.isMock;
+      if (!canPersist) return;
+
+      pendingPersistRef.current = pickNewerState(pendingPersistRef.current, state);
+
+      if (immediate) {
+        if (persistTimerRef.current !== null) {
+          window.clearTimeout(persistTimerRef.current);
+          persistTimerRef.current = null;
+        }
+        void drainPersistQueue();
+      } else if (persistTimerRef.current === null) {
+        persistTimerRef.current = window.setTimeout(() => {
+          persistTimerRef.current = null;
+          void drainPersistQueue();
+        }, 120);
+      }
+    },
+    [adapter, drainPersistQueue]
+  );
+
+  const flushPendingPersist = useCallback(async () => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    if (pendingPersistRef.current || persistLoopRef.current) {
+      await drainPersistQueue();
+    }
+  }, [drainPersistQueue]);
+
+  const applyIncomingState = useCallback(
+    (incoming: MiningGameState | null): boolean => {
+      if (!incoming) return false;
+      const norm = normalizeState(incoming);
+      if (!isIncomingStateNewer(latestStateRef.current, norm)) {
+        return false;
+      }
+      latestStateRef.current = norm;
+      setHasSavedProgress(Boolean(norm.roomCode));
+      setGameState(norm);
+      return true;
+    },
+    [normalizeState]
+  );
 
   useEffect(() => {
     let mounted = true;
     let unsubParty: (() => void) | null = null;
     let unsubState: (() => void) | null = null;
     let unsubLobby: (() => void) | null = null;
+    let unsubSync: (() => void) | null = null;
 
     (async () => {
       await adapter.init();
@@ -163,19 +257,16 @@ export default function App() {
       ]);
 
       if (!mounted) return;
+      currentPlayerRef.current = me;
       setCurrentPlayer(me);
       setPartyPlayers(party);
-      setLobbyEntries(existingLobby);
+      latestLobbyRef.current = existingLobby ?? {};
+      setLobbyEntries(existingLobby ?? {});
       let savedJoined = readJoinedRoomCode(me.id);
 
       let initialState: MiningGameState;
       if (existingState && existingState.version === 1) {
-        const normalizedExisting: MiningGameState = {
-          ...existingState,
-          roomCode: normalizeRoomCode(existingState.roomCode ?? ''),
-          lobbyJoined: existingState.lobbyJoined ?? {},
-          lobbyReady: existingState.lobbyReady ?? {},
-        };
+        const normalizedExisting = normalizeState(existingState);
         setHasSavedProgress(Boolean(normalizedExisting.roomCode));
         initialState = syncPartyToState(normalizedExisting, party);
       } else {
@@ -187,69 +278,137 @@ export default function App() {
         autostartDoneRef.current = true;
         const autoCode = initialState.roomCode || 'GUA742';
         if (!initialState.roomCode) {
-          initialState = {
-            ...createInitialGameState(party, roomCodeToSeed(autoCode), autoCode),
-            sessionPhase: 'playing',
-          };
+          initialState = stampStateRevision(
+            {
+              ...createInitialGameState(party, roomCodeToSeed(autoCode), autoCode),
+              sessionPhase: 'playing',
+            },
+            true
+          );
           await adapter.setState(initialState);
         } else if (
           initialState.sessionPhase === 'lobby' ||
           initialState.sessionPhase === 'waiting'
         ) {
-          initialState = { ...initialState, sessionPhase: 'playing' };
+          initialState = stampStateRevision({ ...initialState, sessionPhase: 'playing' }, true);
           await adapter.setState(initialState);
         }
         savedJoined = autoCode;
         writeJoinedRoomCode(me.id, autoCode);
       } else if (!existingState && (me.role === 'GM' || adapter.isMock)) {
+        initialState = stampStateRevision(initialState, true);
         await adapter.setState(initialState);
       }
 
       if (!mounted) return;
+      latestStateRef.current = initialState;
       setJoinedRoomCode(savedJoined);
       setGameState(initialState);
 
       unsubParty = adapter.onPartyChange(async (updatedParty) => {
         if (!mounted) return;
         const updatedMe = await adapter.getCurrentPlayer();
+        currentPlayerRef.current = updatedMe;
         setCurrentPlayer(updatedMe);
         setPartyPlayers(updatedParty);
         setJoinedRoomCode(readJoinedRoomCode(updatedMe.id));
-        setGameState((prev) => (prev ? syncPartyToState(prev, updatedParty) : prev));
+        if (latestStateRef.current) {
+          const synced = syncPartyToState(latestStateRef.current, updatedParty);
+          latestStateRef.current = synced;
+          setGameState(synced);
+        }
       });
 
       unsubState = adapter.onStateChange((incoming) => {
         if (!mounted) return;
         if (incoming) {
-          const normIncoming: MiningGameState = {
-            ...incoming,
-            roomCode: normalizeRoomCode(incoming.roomCode ?? ''),
-            lobbyJoined: incoming.lobbyJoined ?? {},
-            lobbyReady: incoming.lobbyReady ?? {},
-          };
-          setHasSavedProgress(Boolean(normIncoming.roomCode));
-          setGameState(normIncoming);
-        } else {
+          applyIncomingState(incoming);
+        } else if (adapter.isMock) {
           const fresh = createInitialGameState(party, 1337, '');
+          latestStateRef.current = fresh;
+          latestLobbyRef.current = {};
           setHasSavedProgress(false);
           setJoinedRoomCode('');
+          setLobbyEntries({});
           setGameState(fresh);
         }
       });
 
       unsubLobby = adapter.onLobbyChange((incomingLobby) => {
         if (!mounted) return;
-        setLobbyEntries(incomingLobby ?? {});
+        const incoming = incomingLobby ?? {};
+        const merged: Record<string, PlayerLobbyEntry> = { ...latestLobbyRef.current };
+        for (const [pid, entry] of Object.entries(incoming)) {
+          const prev = merged[pid];
+          if (!prev || (entry.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+            merged[pid] = entry;
+          }
+        }
+        if (Object.keys(incoming).length === 0) {
+          latestLobbyRef.current = {};
+          setLobbyEntries({});
+        } else {
+          latestLobbyRef.current = merged;
+          setLobbyEntries(merged);
+        }
       });
+
+      unsubSync = adapter.onSyncMessage((msg) => {
+        if (!mounted) return;
+        const activeMe = currentPlayerRef.current;
+        if (msg.kind === 'player_move') {
+          const current = latestStateRef.current;
+          if (!current) return;
+          const updated = applyPlayerMovePacket(current, msg.packet);
+          if (!updated) return;
+          latestStateRef.current = updated;
+          setGameState(updated);
+          if (activeMe?.role === 'GM') {
+            schedulePersist(updated, false);
+          }
+        } else if (msg.kind === 'state_update') {
+          const applied = applyIncomingState(msg.state);
+          if (applied && activeMe?.role === 'GM') {
+            schedulePersist(normalizeState(msg.state), true);
+          }
+        } else if (msg.kind === 'lobby_entry') {
+          const entry = msg.entry;
+          if (!entry || entry.role !== 'PLAYER' || !entry.playerId) return;
+          const prev = latestLobbyRef.current[entry.playerId];
+          if (!prev || (entry.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+            const nextLobby = { ...latestLobbyRef.current, [entry.playerId]: entry };
+            latestLobbyRef.current = nextLobby;
+            setLobbyEntries(nextLobby);
+          }
+        } else if (msg.kind === 'sync_request') {
+          if (activeMe?.role === 'GM' && latestStateRef.current) {
+            void adapter.sendSyncMessage({
+              kind: 'state_update',
+              state: latestStateRef.current,
+              senderId: activeMe.id,
+              senderRole: 'GM',
+            });
+          }
+        }
+      });
+
+      if (me.role !== 'GM') {
+        void adapter.sendSyncMessage({ kind: 'sync_request', senderId: me.id });
+      }
     })();
 
     return () => {
       mounted = false;
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
       unsubParty?.();
       unsubState?.();
       unsubLobby?.();
+      unsubSync?.();
     };
-  }, [adapter, isObrLauncher]);
+  }, [adapter, isObrLauncher, normalizeState, applyIncomingState, schedulePersist]);
 
   const handleOpenExtensionWindow = useCallback(async () => {
     setLauncherClosedNotice(false);
@@ -311,17 +470,102 @@ export default function App() {
   }, [gameState, isPlayerGateCleared]);
 
   const commitState = useCallback(
-    async (next: MiningGameState) => {
-      setGameState(next);
-      await adapter.setState(next);
+    async (
+      next: MiningGameState,
+      options?: { bumpTurnEpoch?: boolean; immediate?: boolean }
+    ): Promise<MiningGameState> => {
+      const base = latestStateRef.current;
+      const stamped = stampStateRevision(
+        normalizeState(next),
+        Boolean(options?.bumpTurnEpoch),
+        Date.now(),
+        base?.revision ?? 0,
+        base?.turnEpoch ?? 0
+      );
+      latestStateRef.current = stamped;
+      setHasSavedProgress(Boolean(stamped.roomCode));
+      setGameState(stamped);
+
+      const me = currentPlayerRef.current;
+      if (me) {
+        void adapter.sendSyncMessage({
+          kind: 'state_update',
+          state: stamped,
+          senderId: me.id,
+          senderRole: me.role,
+        });
+      }
+      schedulePersist(stamped, options?.immediate ?? true);
+      return stamped;
     },
-    [adapter]
+    [adapter, normalizeState, schedulePersist]
   );
+
+  const commitPlayerMove = useCallback(
+    (next: MiningGameState, movedPlayerId: string) => {
+      const base = latestStateRef.current;
+      const now = Date.now();
+      const stamped = stampStateRevision(
+        normalizeState(next),
+        false,
+        now,
+        base?.revision ?? 0,
+        base?.turnEpoch ?? 0
+      );
+      latestStateRef.current = stamped;
+      setGameState(stamped);
+
+      const moved = stamped.players[movedPlayerId];
+      const me = currentPlayerRef.current;
+      if (moved && me) {
+        const packet: PlayerMovePacket = {
+          roomCode: normalizeRoomCode(stamped.roomCode),
+          lobbyResetAt: stamped.lobbyResetAt ?? 0,
+          floorNumber: stamped.floorNumber,
+          turnEpoch: stamped.turnEpoch ?? 0,
+          revision: stamped.revision ?? 1,
+          playerId: movedPlayerId,
+          x: moved.x,
+          y: moved.y,
+          turnMovesLeft: stamped.turnMovesLeft,
+          updatedAt: now,
+        };
+        void adapter.sendSyncMessage({
+          kind: 'player_move',
+          packet,
+          senderId: me.id,
+        });
+      }
+      schedulePersist(stamped, false);
+    },
+    [adapter, normalizeState, schedulePersist]
+  );
+
+  const getAuthoritativeLatestState = useCallback(async (): Promise<MiningGameState | null> => {
+    await flushPendingPersist();
+    const serverRaw = await adapter.getState();
+    const serverNorm = serverRaw ? normalizeState(serverRaw) : null;
+    const picked = pickNewerState(latestStateRef.current, serverNorm);
+    if (picked) {
+      latestStateRef.current = picked;
+    }
+    return picked;
+  }, [adapter, flushPendingPersist, normalizeState]);
 
   const floor = useMemo(() => {
     if (!gameState) return generateFloor(1337, 1);
     return generateFloor(gameState.roomSeed, gameState.floorNumber);
   }, [gameState?.roomSeed, gameState?.floorNumber]);
+
+  const stairsFound = useMemo(
+    () => (gameState ? isStairsRevealed(gameState, floor) : false),
+    [gameState, floor]
+  );
+
+  const stairsHintFound = useMemo(
+    () => (gameState ? hasStairsHintDiscovered(gameState) : false),
+    [gameState]
+  );
 
   const { canActAsPlayer, canEndTurn } = useMemo(() => {
     if (!gameState || !currentPlayer) {
@@ -352,10 +596,11 @@ export default function App() {
       const freshParty = await adapter.getPartyPlayers();
       setPartyPlayers(freshParty);
       await adapter.clearLobbyEntries();
+      latestLobbyRef.current = {};
       setLobbyEntries({});
       const next = openFreshWaitingRoom(freshParty, seed, code, Date.now());
       setHasSavedProgress(true);
-      await commitState(next);
+      await commitState(next, { bumpTurnEpoch: true, immediate: true });
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
@@ -364,45 +609,57 @@ export default function App() {
   );
 
   const handleGmContinueRoom = useCallback(async () => {
-    if (!gameState) return;
     const [latest, freshParty] = await Promise.all([
-      adapter.getState(),
+      getAuthoritativeLatestState(),
       adapter.getPartyPlayers(),
     ]);
+    if (!latest) return;
     setPartyPlayers(freshParty);
     await adapter.clearLobbyEntries();
+    latestLobbyRef.current = {};
     setLobbyEntries({});
-    const next = resumeToWaitingRoom(latest ?? gameState, freshParty, Date.now());
-    await commitState(next);
+    const next = resumeToWaitingRoom(latest, freshParty, Date.now());
+    await commitState(next, { bumpTurnEpoch: true, immediate: true });
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-  }, [adapter, gameState, commitState]);
+  }, [adapter, getAuthoritativeLatestState, commitState]);
 
   const handleGmStartExpedition = useCallback(async () => {
-    if (!gameState) return;
-    const [latestRaw, freshLobby, freshParty] = await Promise.all([
-      adapter.getState(),
+    const [latestRaw, serverLobby, freshParty] = await Promise.all([
+      getAuthoritativeLatestState(),
       adapter.getLobbyEntries(),
       adapter.getPartyPlayers(),
     ]);
-    const merged = applyLobbyEntriesToState(latestRaw ?? gameState, freshLobby, freshParty);
+    if (!latestRaw) return;
+    const mergedLobby: Record<string, PlayerLobbyEntry> = { ...serverLobby };
+    for (const [pid, entry] of Object.entries(latestLobbyRef.current)) {
+      const prev = mergedLobby[pid];
+      if (!prev || (entry.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+        mergedLobby[pid] = entry;
+      }
+    }
+    const merged = applyLobbyEntriesToState(latestRaw, mergedLobby, freshParty);
     if (!getWaitingRoomReadiness(merged).canStart) return;
     const next = startExpeditionFromWaiting(merged);
     soundEngine.playUpgrade();
-    await commitState(next);
+    await commitState(next, { bumpTurnEpoch: true, immediate: true });
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-  }, [adapter, gameState, commitState]);
+  }, [adapter, getAuthoritativeLatestState, commitState]);
 
   const handleGmCloseWaitingRoom = useCallback(async () => {
-    if (!gameState) return;
-    const latest = (await adapter.getState()) ?? gameState;
+    const latest = await getAuthoritativeLatestState();
+    if (!latest) return;
     await adapter.clearLobbyEntries();
+    latestLobbyRef.current = {};
     setLobbyEntries({});
-    await commitState(closeWaitingRoomToLobby(latest, Date.now()));
-  }, [adapter, gameState, commitState]);
+    await commitState(closeWaitingRoomToLobby(latest, Date.now()), {
+      bumpTurnEpoch: true,
+      immediate: true,
+    });
+  }, [adapter, getAuthoritativeLatestState, commitState]);
 
   const handlePlayerJoinRoom = useCallback(
     async (rawCode: string): Promise<{ ok: boolean; error?: string }> => {
@@ -411,12 +668,12 @@ export default function App() {
         return { ok: false, error: ID_STRINGS.roomErrorEmpty };
       }
       const [latest, freshLobby, me, freshParty] = await Promise.all([
-        adapter.getState(),
+        getAuthoritativeLatestState(),
         adapter.getLobbyEntries(),
         adapter.getCurrentPlayer(),
         adapter.getPartyPlayers(),
       ]);
-      const baseState = latest ?? gameState;
+      const baseState = latest ?? latestStateRef.current;
       const latestRoomCode = normalizeRoomCode(baseState?.roomCode ?? '');
       if (!baseState || !latestRoomCode || baseState.sessionPhase === 'lobby') {
         return { ok: false, error: ID_STRINGS.roomErrorNotOpen };
@@ -446,13 +703,15 @@ export default function App() {
             invMod: prevEntry ? prevEntry.invMod : basePlayer?.invMod ?? 1,
             updatedAt: Date.now(),
           };
-          setLobbyEntries((prev) => ({ ...prev, [me.id]: entry }));
+          latestLobbyRef.current = { ...latestLobbyRef.current, [me.id]: entry };
+          setLobbyEntries(latestLobbyRef.current);
           await adapter.setPlayerLobbyEntry(entry);
         } else {
           const synced = syncPartyToState(baseState, freshParty);
           if (synced !== baseState) {
-            await commitState(synced);
+            await commitState(synced, { immediate: true });
           }
+          void adapter.sendSyncMessage({ kind: 'sync_request', senderId: me.id });
         }
       }
       if (document.activeElement instanceof HTMLElement) {
@@ -460,20 +719,20 @@ export default function App() {
       }
       return { ok: true };
     },
-    [adapter, gameState, commitState]
+    [adapter, getAuthoritativeLatestState, commitState]
   );
 
   const handlePlayerToggleReady = useCallback(async () => {
-    if (!gameState) return;
     const [latestRaw, freshLobby, me] = await Promise.all([
-      adapter.getState(),
+      getAuthoritativeLatestState(),
       adapter.getLobbyEntries(),
       adapter.getCurrentPlayer(),
     ]);
-    const latest = latestRaw ?? gameState;
-    if (latest.sessionPhase !== 'waiting' || me.role === 'GM') return;
-    const prevEntry = isLobbyEntryValidForState(freshLobby[me.id], latest)
-      ? freshLobby[me.id]
+    const latest = latestRaw ?? latestStateRef.current;
+    if (!latest || latest.sessionPhase !== 'waiting' || me.role === 'GM') return;
+    const prevCandidate = freshLobby[me.id] ?? latestLobbyRef.current[me.id];
+    const prevEntry = isLobbyEntryValidForState(prevCandidate, latest)
+      ? prevCandidate
       : undefined;
     const basePlayer = latest.players[me.id];
     const currentReady = prevEntry
@@ -492,27 +751,29 @@ export default function App() {
       invMod: prevEntry ? prevEntry.invMod : basePlayer?.invMod ?? 1,
       updatedAt: Date.now(),
     };
-    setLobbyEntries((prev) => ({ ...prev, [me.id]: entry }));
+    latestLobbyRef.current = { ...latestLobbyRef.current, [me.id]: entry };
+    setLobbyEntries(latestLobbyRef.current);
     soundEngine.playShare();
     await adapter.setPlayerLobbyEntry(entry);
-  }, [adapter, gameState]);
+  }, [adapter, getAuthoritativeLatestState]);
 
   const handleUpdateWaitingModifier = useCallback(
     async (playerId: string, field: 'strMod' | 'invMod', value: number) => {
-      if (!gameState) return;
       const [latestRaw, freshLobby, freshParty] = await Promise.all([
-        adapter.getState(),
+        getAuthoritativeLatestState(),
         adapter.getLobbyEntries(),
         adapter.getPartyPlayers(),
       ]);
-      const latest = latestRaw ?? gameState;
+      const latest = latestRaw ?? latestStateRef.current;
+      if (!latest) return;
       const clamped = clampModifier(value);
       if (latest.sessionPhase === 'waiting') {
         const partyMember = freshParty.find((p) => p.id === playerId);
         const existingPlayer = latest.players[playerId];
         if ((partyMember?.role ?? existingPlayer?.role) === 'GM') return;
-        const prevEntry = isLobbyEntryValidForState(freshLobby[playerId], latest)
-          ? freshLobby[playerId]
+        const prevCandidate = freshLobby[playerId] ?? latestLobbyRef.current[playerId];
+        const prevEntry = isLobbyEntryValidForState(prevCandidate, latest)
+          ? prevCandidate
           : undefined;
         const entry: PlayerLobbyEntry = {
           roomCode: normalizeRoomCode(latest.roomCode),
@@ -533,20 +794,22 @@ export default function App() {
               : prevEntry?.invMod ?? existingPlayer?.invMod ?? 1,
           updatedAt: Date.now(),
         };
-        setLobbyEntries((prev) => ({ ...prev, [playerId]: entry }));
+        latestLobbyRef.current = { ...latestLobbyRef.current, [playerId]: entry };
+        setLobbyEntries(latestLobbyRef.current);
         await adapter.setPlayerLobbyEntry(entry);
       } else {
         const next = updatePlayerModifiers(latest, playerId, { [field]: clamped });
-        await commitState(next);
+        await commitState(next, { immediate: true });
       }
     },
-    [adapter, gameState, commitState]
+    [adapter, getAuthoritativeLatestState, commitState]
   );
 
   const handleMove = useCallback(
     async (dx: number, dy: number) => {
-      if (!gameState || !canActAsPlayer) {
-        if (gameState?.sessionPhase === 'playing') {
+      const current = latestStateRef.current;
+      if (!current || !canActAsPlayer || !current.activePlayerId) {
+        if (current?.sessionPhase === 'playing') {
           setFeedback({
             type: 'info',
             message: viewerRole === 'GM' ? ID_STRINGS.gmCannotMovePlayer : ID_STRINGS.notYourTurn,
@@ -554,43 +817,47 @@ export default function App() {
         }
         return;
       }
-      const res = moveActivePlayer(gameState, floor, dx, dy);
+      const currentFloor = generateFloor(current.roomSeed, current.floorNumber);
+      const res = moveActivePlayer(current, currentFloor, dx, dy);
       if (res.moved) {
         soundEngine.playStep();
-        await commitState(res.state);
+        commitPlayerMove(res.state, current.activePlayerId);
       } else if (res.feedback) {
         setFeedback(res.feedback);
       }
     },
-    [gameState, canActAsPlayer, viewerRole, floor, commitState]
+    [canActAsPlayer, viewerRole, commitPlayerMove]
   );
 
   const handleTilePing = useCallback(
     async (tx: number, ty: number) => {
-      if (!gameState || gameState.sessionPhase !== 'playing' || !currentPlayer) return;
+      const current = latestStateRef.current;
+      const me = currentPlayerRef.current;
+      if (!current || current.sessionPhase !== 'playing' || !me) return;
       if (!canActAsPlayer && viewerRole !== 'GM') return;
-      const actor = gameState.players[currentPlayer.id] ?? currentPlayer;
-      const next = setMapPing(gameState, actor, tx, ty);
+      const actor = current.players[me.id] ?? me;
+      const next = setMapPing(current, actor, tx, ty);
       soundEngine.playPing();
       setPingMode(false);
       setFeedback({ type: 'info', message: `${ID_STRINGS.pingSentPrefix} ${actor.name}` });
-      await commitState(next);
+      await commitState(next, { immediate: true });
     },
-    [gameState, currentPlayer, canActAsPlayer, viewerRole, commitState]
+    [canActAsPlayer, viewerRole, commitState]
   );
 
   const handleTileClick = useCallback(
     async (tx: number, ty: number) => {
-      if (!gameState || gameState.sessionPhase !== 'playing') return;
+      const current = latestStateRef.current;
+      if (!current || current.sessionPhase !== 'playing') return;
+      const currentFloor = generateFloor(current.roomSeed, current.floorNumber);
 
       const clickedStairs =
-        tx === floor.stairsPos.x &&
-        ty === floor.stairsPos.y &&
-        gameState.stairsRevealed &&
-        isStoneBroken(gameState, tx, ty);
+        tx === currentFloor.stairsPos.x &&
+        ty === currentFloor.stairsPos.y &&
+        isStairsRevealed(current, currentFloor);
 
       if (clickedStairs) {
-        if (!gameState.stairsApproved) {
+        if (!current.stairsApproved) {
           setFeedback({ type: 'info', message: ID_STRINGS.stairsWaitingApproval });
           return;
         }
@@ -598,13 +865,14 @@ export default function App() {
           setFeedback({ type: 'error', message: ID_STRINGS.notYourTurn });
           return;
         }
+        const base = viewerRole === 'GM' ? (await getAuthoritativeLatestState()) ?? current : current;
         soundEngine.playUpgrade();
-        const descended = descendToFloor(gameState, gameState.floorNumber + 1, false);
+        const descended = descendToFloor(base, base.floorNumber + 1, false);
         setFeedback({
           type: 'info',
           message: `${ID_STRINGS.floorLabel} ${descended.floorNumber}`,
         });
-        await commitState(descended);
+        await commitState(descended, { bumpTurnEpoch: true, immediate: true });
         return;
       }
 
@@ -617,19 +885,19 @@ export default function App() {
       }
 
       if (selectedTool === 'investigasi') {
-        const res = performInvestigate(gameState, floor, tx, ty);
+        const res = performInvestigate(current, currentFloor, tx, ty);
         setFeedback(res.feedback);
-        if (res.state !== gameState) {
+        if (res.state !== current) {
           const latest = res.state.rollLog[0];
           soundEngine.playInvestigate(Boolean(latest?.success));
-          await commitState(res.state);
+          await commitState(res.state, { immediate: true });
         }
       } else {
-        const res = performMine(gameState, floor, tx, ty);
+        const res = performMine(current, currentFloor, tx, ty);
         setFeedback(res.feedback);
-        if (res.state !== gameState) {
+        if (res.state !== current) {
           if (res.feedback.type === 'shard') {
-            const targetStone = floor.tiles[ty]?.[tx]?.stone;
+            const targetStone = currentFloor.tiles[ty]?.[tx]?.stone;
             const isExtraRare = Boolean(targetStone?.isRichVein || res.feedback.nat === 20);
             soundEngine.playRareCrystal(isExtraRare);
           } else if (res.feedback.type === 'break') {
@@ -637,23 +905,29 @@ export default function App() {
           } else {
             soundEngine.playCrack(res.feedback.nat === 1);
           }
-          await commitState(res.state);
+          const turnEndedByNat1 = res.state.activePlayerId !== current.activePlayerId;
+          await commitState(res.state, { bumpTurnEpoch: turnEndedByNat1, immediate: true });
         }
       }
     },
-    [gameState, canActAsPlayer, viewerRole, selectedTool, floor, commitState]
+    [canActAsPlayer, viewerRole, selectedTool, getAuthoritativeLatestState, commitState]
   );
 
   const handleEndTurn = useCallback(async () => {
-    if (!gameState || !canEndTurn) return;
+    if (!canEndTurn) return;
+    const base =
+      viewerRole === 'GM'
+        ? await getAuthoritativeLatestState()
+        : latestStateRef.current;
+    if (!base || base.sessionPhase !== 'playing' || !base.activePlayerId) return;
     soundEngine.playTurnEnd();
-    const prevPlayer = activePlayer;
-    const next = endTurn(gameState);
+    const prevPlayer = base.players[base.activePlayerId] ?? null;
+    const next = endTurn(base);
     if (prevPlayer && next.players[prevPlayer.id]?.fuel === 0) {
       setFeedback({ type: 'info', message: `${prevPlayer.name}: ${ID_STRINGS.outOfFuelMsg}` });
     }
-    await commitState(next);
-  }, [gameState, canEndTurn, activePlayer, commitState]);
+    await commitState(next, { bumpTurnEpoch: true, immediate: true });
+  }, [canEndTurn, viewerRole, getAuthoritativeLatestState, commitState]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -821,16 +1095,20 @@ export default function App() {
         {showSimModal && viewerRole === 'GM' && (
           <DropSimModal
             settings={gameState.settings}
-            onApplySettings={(normalDropRates, hardDropRates) =>
-              commitState({
-                ...gameState,
-                settings: {
-                  ...gameState.settings,
-                  normalDropRates,
-                  hardDropRates,
+            onApplySettings={async (normalDropRates, hardDropRates) => {
+              const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+              await commitState(
+                {
+                  ...base,
+                  settings: {
+                    ...base.settings,
+                    normalDropRates,
+                    hardDropRates,
+                  },
                 },
-              })
-            }
+                { immediate: true }
+              );
+            }}
             onClose={() => setShowSimModal(false)}
           />
         )}
@@ -846,26 +1124,34 @@ export default function App() {
           <SessionSummary
             state={gameState}
             isGm={viewerRole === 'GM'}
-            onReturnToGame={() =>
-              commitState({ ...gameState, sessionPhase: 'playing' })
-            }
-            onStartNewSession={() => commitState(startNewSessionFromCheckpoint(gameState))}
+            onReturnToGame={async () => {
+              const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+              await commitState({ ...base, sessionPhase: 'playing' }, { bumpTurnEpoch: true, immediate: true });
+            }}
+            onStartNewSession={async () => {
+              const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+              await commitState(startNewSessionFromCheckpoint(base), { bumpTurnEpoch: true, immediate: true });
+            }}
             onCloseWindow={handleCloseExtensionWindow}
           />
         </div>
         {showSimModal && viewerRole === 'GM' && (
           <DropSimModal
             settings={gameState.settings}
-            onApplySettings={(normalDropRates, hardDropRates) =>
-              commitState({
-                ...gameState,
-                settings: {
-                  ...gameState.settings,
-                  normalDropRates,
-                  hardDropRates,
+            onApplySettings={async (normalDropRates, hardDropRates) => {
+              const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+              await commitState(
+                {
+                  ...base,
+                  settings: {
+                    ...base.settings,
+                    normalDropRates,
+                    hardDropRates,
+                  },
                 },
-              })
-            }
+                { immediate: true }
+              );
+            }}
             onClose={() => setShowSimModal(false)}
           />
         )}
@@ -942,7 +1228,7 @@ export default function App() {
             </button>
           )}
 
-          {gameState.stairsRevealed && (
+          {stairsFound && (
             <div className="flex items-center gap-2 border-l-2 border-[#6B4226] pl-3">
               <span className="font-display text-xs font-bold text-[#F4C15D] whitespace-nowrap">
                 {ID_STRINGS.stairsRevealed}
@@ -951,7 +1237,13 @@ export default function App() {
                 viewerRole === 'GM' ? (
                   <button
                     type="button"
-                    onClick={() => commitState({ ...gameState, stairsApproved: true })}
+                    onClick={async () => {
+                      const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+                      await commitState(
+                        { ...base, stairsRevealed: true, stairsApproved: true },
+                        { immediate: true }
+                      );
+                    }}
                     className="pixel-btn-moss inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap"
                   >
                     <ArrowDownCircle className="h-3.5 w-3.5" />
@@ -966,9 +1258,16 @@ export default function App() {
                 <button
                   type="button"
                   disabled={!canActAsPlayer && viewerRole !== 'GM'}
-                  onClick={() =>
-                    commitState(descendToFloor(gameState, gameState.floorNumber + 1, false))
-                  }
+                  onClick={async () => {
+                    const base =
+                      viewerRole === 'GM'
+                        ? (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState
+                        : latestStateRef.current ?? gameState;
+                    await commitState(descendToFloor(base, base.floorNumber + 1, false), {
+                      bumpTurnEpoch: true,
+                      immediate: true,
+                    });
+                  }}
                   className="pixel-btn-lantern inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold whitespace-nowrap"
                 >
                   <ArrowDownCircle className="h-3.5 w-3.5" />
@@ -1100,7 +1399,7 @@ export default function App() {
             >
               {allOutOfFuel
                 ? 'Semua penambang kehabisan bahan bakar. GM dapat mengisi ulang bahan bakar atau mengakhiri sesi.'
-                : gameState.stairsRevealed && gameState.stairsApproved && !feedback
+                : stairsFound && gameState.stairsApproved && !feedback
                 ? ID_STRINGS.stairsClickDescendHint
                 : feedback?.message ?? (viewerRole === 'GM' ? ID_STRINGS.gmEndTurnHint : ID_STRINGS.selectAdjacentLitStone)}
             </span>
@@ -1141,19 +1440,26 @@ export default function App() {
                   (viewerRole === 'GM' || inspectedInventoryPlayer.id === viewerId)
               )
             }
-            onChangeModifier={(pid, field, val) => {
-              const target = gameState.players[pid];
+            onChangeModifier={async (pid, field, val) => {
+              const base =
+                viewerRole === 'GM'
+                  ? (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState
+                  : latestStateRef.current ?? gameState;
+              const target = base.players[pid];
               if (!target) return;
-              commitState({
-                ...gameState,
-                players: {
-                  ...gameState.players,
-                  [pid]: {
-                    ...target,
-                    [field]: clampModifier(val),
+              await commitState(
+                {
+                  ...base,
+                  players: {
+                    ...base.players,
+                    [pid]: {
+                      ...target,
+                      [field]: clampModifier(val),
+                    },
                   },
                 },
-              });
+                { immediate: true }
+              );
             }}
             onOpenImport={() => setShowImportModal(true)}
             onOpenShop={() => setShowShopModal(true)}
@@ -1260,12 +1566,16 @@ export default function App() {
             viewerRole === 'GM' ||
             (canActAsPlayer && inspectedInventoryPlayer.id === gameState.activePlayerId)
           }
-          onBuy={(kind) => {
-            const res = purchaseUpgrade(gameState, inspectedInventoryPlayer.id, kind);
+          onBuy={async (kind) => {
+            const base =
+              viewerRole === 'GM'
+                ? (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState
+                : latestStateRef.current ?? gameState;
+            const res = purchaseUpgrade(base, inspectedInventoryPlayer.id, kind);
             setFeedback({ type: res.purchased ? 'info' : 'error', message: res.message });
             if (res.purchased) {
               soundEngine.playUpgrade();
-              commitState(res.state);
+              await commitState(res.state, { immediate: true });
             }
           }}
           onClose={() => setShowShopModal(false)}
@@ -1281,9 +1591,13 @@ export default function App() {
             viewerRole === 'GM' ||
             (canActAsPlayer && inspectedInventoryPlayer.id === gameState.activePlayerId)
           }
-          onShare={(targetId, resource, amount) => {
+          onShare={async (targetId, resource, amount) => {
+            const base =
+              viewerRole === 'GM'
+                ? (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState
+                : latestStateRef.current ?? gameState;
             const res = shareResources(
-              gameState,
+              base,
               inspectedInventoryPlayer.id,
               targetId,
               resource,
@@ -1292,7 +1606,7 @@ export default function App() {
             setFeedback({ type: res.ok ? 'info' : 'error', message: res.message });
             if (res.ok) {
               soundEngine.playShare();
-              commitState(res.state);
+              await commitState(res.state, { immediate: true });
               setShowShareModal(false);
             }
           }}
@@ -1303,61 +1617,98 @@ export default function App() {
       {showGmModal && viewerRole === 'GM' && (
         <GmPanelModal
           state={gameState}
+          stairsRevealed={stairsFound}
+          hasStairsHint={stairsHintFound}
           gmShowHp={gmShowHp}
           onToggleHpOverlay={() => setGmShowHp((p) => !p)}
-          onUpdateSettings={(nextSettings: GameSettings) =>
-            commitState({ ...gameState, settings: nextSettings })
-          }
-          onApproveStairs={() =>
-            commitState({ ...gameState, stairsApproved: true })
-          }
-          onDescendFloor={(targetFloor) =>
-            commitState(descendToFloor(gameState, targetFloor, true))
-          }
-          onResetFloor={() => commitState(resetCurrentFloor(gameState))}
+          onUpdateSettings={async (nextSettings: GameSettings) => {
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            await commitState({ ...base, settings: nextSettings }, { immediate: true });
+          }}
+          onApproveStairs={async () => {
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            await commitState(
+              { ...base, stairsRevealed: true, stairsApproved: true },
+              { immediate: true }
+            );
+          }}
+          onDescendFloor={async (targetFloor) => {
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            await commitState(descendToFloor(base, targetFloor, true), {
+              bumpTurnEpoch: true,
+              immediate: true,
+            });
+          }}
+          onResetFloor={async () => {
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            await commitState(resetCurrentFloor(base), {
+              bumpTurnEpoch: true,
+              immediate: true,
+            });
+          }}
           onSyncParty={() => {
-            const synced = syncPartyWithReport(gameState, partyPlayers);
-            commitState(synced.state);
+            const base = latestStateRef.current ?? gameState;
+            const synced = syncPartyWithReport(base, partyPlayers);
+            void commitState(synced.state, { immediate: true });
             return synced.addedCount > 0
               ? `${synced.addedCount} ${ID_STRINGS.gmSyncPartyDone}`
               : ID_STRINGS.gmSyncPartyNone;
           }}
-          onEndSession={() => {
+          onEndSession={async () => {
             setShowGmModal(false);
-            commitState({ ...gameState, sessionPhase: 'summary' });
-          }}
-          onReturnToLobby={() => {
-            setShowGmModal(false);
-            commitState(closeWaitingRoomToLobby(gameState));
-          }}
-          onUpdatePlayer={(pid, patch) => {
-            const p = gameState.players[pid];
-            if (!p) return;
-            commitState({
-              ...gameState,
-              players: {
-                ...gameState.players,
-                [pid]: { ...p, ...patch },
-              },
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            await commitState({ ...base, sessionPhase: 'summary' }, {
+              bumpTurnEpoch: true,
+              immediate: true,
             });
           }}
-          onAdjustItem={(pid, item: ItemId, delta) => {
-            const p = gameState.players[pid];
+          onReturnToLobby={async () => {
+            setShowGmModal(false);
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            await adapter.clearLobbyEntries();
+            latestLobbyRef.current = {};
+            setLobbyEntries({});
+            await commitState(closeWaitingRoomToLobby(base, Date.now()), {
+              bumpTurnEpoch: true,
+              immediate: true,
+            });
+          }}
+          onUpdatePlayer={async (pid, patch) => {
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            const p = base.players[pid];
+            if (!p) return;
+            await commitState(
+              {
+                ...base,
+                players: {
+                  ...base.players,
+                  [pid]: { ...p, ...patch },
+                },
+              },
+              { immediate: true }
+            );
+          }}
+          onAdjustItem={async (pid, item: ItemId, delta) => {
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            const p = base.players[pid];
             if (!p) return;
             const nextQty = Math.max(0, p.inventory[item] + delta);
-            commitState({
-              ...gameState,
-              players: {
-                ...gameState.players,
-                [pid]: {
-                  ...p,
-                  inventory: {
-                    ...p.inventory,
-                    [item]: nextQty,
+            await commitState(
+              {
+                ...base,
+                players: {
+                  ...base.players,
+                  [pid]: {
+                    ...p,
+                    inventory: {
+                      ...p.inventory,
+                      [item]: nextQty,
+                    },
                   },
                 },
               },
-            });
+              { immediate: true }
+            );
           }}
           onOpenDropSim={() => {
             setShowGmModal(false);
@@ -1371,16 +1722,20 @@ export default function App() {
       {showSimModal && viewerRole === 'GM' && (
         <DropSimModal
           settings={gameState.settings}
-          onApplySettings={(normalDropRates, hardDropRates) =>
-            commitState({
-              ...gameState,
-              settings: {
-                ...gameState.settings,
-                normalDropRates,
-                hardDropRates,
+          onApplySettings={async (normalDropRates, hardDropRates) => {
+            const base = (await getAuthoritativeLatestState()) ?? latestStateRef.current ?? gameState;
+            await commitState(
+              {
+                ...base,
+                settings: {
+                  ...base.settings,
+                  normalDropRates,
+                  hardDropRates,
+                },
               },
-            })
-          }
+              { immediate: true }
+            );
+          }}
           onClose={() => setShowSimModal(false)}
         />
       )}

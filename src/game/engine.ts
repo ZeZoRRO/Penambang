@@ -11,6 +11,7 @@ import {
   MiningGameState,
   PlatformPlayer,
   PlayerLobbyEntry,
+  PlayerMovePacket,
   PlayerRole,
   PlayerState,
   RollLogEntry,
@@ -646,6 +647,16 @@ export function isStoneBroken(state: MiningGameState, x: number, y: number): boo
   return Boolean(state.floorChanges.broken[tileKey(x, y)]);
 }
 
+export function isStairsRevealed(state: MiningGameState, floor: GeneratedFloor): boolean {
+  return Boolean(
+    state.stairsRevealed || isStoneBroken(state, floor.stairsPos.x, floor.stairsPos.y)
+  );
+}
+
+export function hasStairsHintDiscovered(state: MiningGameState): boolean {
+  return Object.values(state.floorChanges.investigated).some((entry) => Boolean(entry?.nearStairs));
+}
+
 export function isTilePassable(
   state: MiningGameState,
   floor: GeneratedFloor,
@@ -1132,6 +1143,101 @@ export function getTurnControlPermissions(
   };
 }
 
+export function stampStateRevision(
+  state: MiningGameState,
+  bumpTurnEpoch = false,
+  now = Date.now(),
+  minRevision = 0,
+  minTurnEpoch = 0
+): MiningGameState {
+  const nextEpoch = Math.max(state.turnEpoch ?? 0, minTurnEpoch) + (bumpTurnEpoch ? 1 : 0);
+  const nextRevision = Math.max(state.revision ?? 0, minRevision) + 1;
+  return {
+    ...state,
+    turnEpoch: nextEpoch,
+    revision: nextRevision,
+    updatedAt: now,
+  };
+}
+
+export function compareStateOrder(a: MiningGameState, b: MiningGameState): number {
+  const aReset = a.lobbyResetAt ?? 0;
+  const bReset = b.lobbyResetAt ?? 0;
+  if (aReset !== bReset) return aReset > bReset ? 1 : -1;
+
+  const aEpoch = a.turnEpoch ?? 0;
+  const bEpoch = b.turnEpoch ?? 0;
+  if (aEpoch !== bEpoch) return aEpoch > bEpoch ? 1 : -1;
+
+  const aRev = a.revision ?? 0;
+  const bRev = b.revision ?? 0;
+  if (aRev !== bRev) return aRev > bRev ? 1 : -1;
+
+  const aTs = a.updatedAt ?? 0;
+  const bTs = b.updatedAt ?? 0;
+  if (aTs !== bTs) return aTs > bTs ? 1 : -1;
+
+  return 0;
+}
+
+export function isIncomingStateNewer(
+  current: MiningGameState | null,
+  incoming: MiningGameState | null
+): boolean {
+  if (!incoming) return false;
+  if (!current) return true;
+  if (
+    normalizeRoomCode(current.roomCode) !== normalizeRoomCode(incoming.roomCode) &&
+    (incoming.lobbyResetAt ?? 0) >= (current.lobbyResetAt ?? 0)
+  ) {
+    return true;
+  }
+  return compareStateOrder(incoming, current) > 0;
+}
+
+export function pickNewerState(
+  current: MiningGameState | null,
+  incoming: MiningGameState | null
+): MiningGameState | null {
+  if (!incoming) return current;
+  if (!current) return incoming;
+  return isIncomingStateNewer(current, incoming) ? incoming : current;
+}
+
+export function applyPlayerMovePacket(
+  state: MiningGameState,
+  packet: PlayerMovePacket
+): MiningGameState | null {
+  if (state.sessionPhase !== 'playing') return null;
+  if (normalizeRoomCode(state.roomCode) !== normalizeRoomCode(packet.roomCode)) return null;
+  if ((state.lobbyResetAt ?? 0) !== (packet.lobbyResetAt ?? 0)) return null;
+  if (state.floorNumber !== packet.floorNumber) return null;
+  if ((state.turnEpoch ?? 0) !== packet.turnEpoch) return null;
+  if (state.activePlayerId !== packet.playerId) return null;
+  if (packet.revision <= (state.revision ?? 0)) return null;
+
+  const player = state.players[packet.playerId];
+  if (!player || player.role === 'GM' || player.roundEnded || player.fuel <= 0) return null;
+
+  const floor = generateFloor(state.roomSeed, state.floorNumber);
+  if (!isTilePassable(state, floor, packet.x, packet.y)) return null;
+
+  return {
+    ...state,
+    revision: packet.revision,
+    updatedAt: packet.updatedAt,
+    turnMovesLeft: Math.max(0, Math.min(state.settings.movePerTurn, packet.turnMovesLeft)),
+    players: {
+      ...state.players,
+      [packet.playerId]: {
+        ...player,
+        x: packet.x,
+        y: packet.y,
+      },
+    },
+  };
+}
+
 export function endTurn(state: MiningGameState): MiningGameState {
   if (state.sessionPhase !== 'playing') return state;
   return advanceTurnPointer(state, true);
@@ -1216,8 +1322,11 @@ export function descendToFloor(
   targetFloorNumber: number,
   bypassApproval = false
 ): MiningGameState {
-  if (!bypassApproval && (!state.stairsRevealed || !state.stairsApproved)) {
-    return state;
+  if (!bypassApproval) {
+    const currentFloor = generateFloor(state.roomSeed, state.floorNumber);
+    if (!isStairsRevealed(state, currentFloor) || !state.stairsApproved) {
+      return state;
+    }
   }
 
   const nextFloorNum = Math.max(1, Math.floor(targetFloorNumber));

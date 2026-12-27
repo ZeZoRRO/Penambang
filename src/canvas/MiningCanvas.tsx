@@ -1193,7 +1193,7 @@ export const MiningCanvas: React.FC<MiningCanvasProps> = ({
           if (tile.kind === 'stone' && tile.stone) {
             const broken = isStoneBroken(curState, x, y);
             if (broken) {
-              if (tile.stone.hasStairs && curState.stairsRevealed) {
+              if (tile.stone.hasStairs) {
                 ctx.drawImage(atlas.stairs, px, py);
                 const pulse = 0.16 + 0.12 * Math.sin(now * 0.005);
                 ctx.fillStyle = `rgba(232, 168, 56, ${pulse})`;

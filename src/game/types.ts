@@ -106,6 +106,9 @@ export interface MiningGameState {
   lobbyJoined: Record<string, boolean>;
   lobbyReady: Record<string, boolean>;
   lobbyResetAt?: number;
+  revision?: number;
+  turnEpoch?: number;
+  updatedAt?: number;
   activePlayerId: string | null;
   turnMovesLeft: number;
   turnActionsLeft: number;
@@ -129,6 +132,25 @@ export interface PlayerLobbyEntry {
   invMod: number;
   updatedAt: number;
 }
+
+export interface PlayerMovePacket {
+  roomCode: string;
+  lobbyResetAt: number;
+  floorNumber: number;
+  turnEpoch: number;
+  revision: number;
+  playerId: string;
+  x: number;
+  y: number;
+  turnMovesLeft: number;
+  updatedAt: number;
+}
+
+export type SyncBroadcastMessage =
+  | { kind: 'state_update'; state: MiningGameState; senderId: string; senderRole: PlayerRole }
+  | { kind: 'player_move'; packet: PlayerMovePacket; senderId: string }
+  | { kind: 'lobby_entry'; entry: PlayerLobbyEntry; senderId: string }
+  | { kind: 'sync_request'; senderId: string };
 
 export type TileKind =
   | 'void'

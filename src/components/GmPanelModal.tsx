@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BarChart3, Check, Copy, DoorOpen, Eye, EyeOff, Minus, Plus, RotateCcw, SkipForward, UserPlus, X } from 'lucide-react';
+import { ArrowDownCircle, BarChart3, Check, Copy, DoorOpen, Eye, EyeOff, Minus, Plus, RotateCcw, SkipForward, UserPlus, X } from 'lucide-react';
 import { CONFIG, DropRateConfig } from '../config';
 import { clampModifier, getPlayerMaxFuel } from '../game/engine';
 import { GameSettings, ItemId, MiningGameState } from '../game/types';
@@ -8,6 +8,8 @@ import { ItemIcon } from './ItemIcon';
 
 interface GmPanelModalProps {
   state: MiningGameState;
+  stairsRevealed?: boolean;
+  hasStairsHint?: boolean;
   gmShowHp: boolean;
   onToggleHpOverlay: () => void;
   onUpdateSettings: (nextSettings: GameSettings) => void;
@@ -48,6 +50,8 @@ const DROP_KEYS: Array<{ key: keyof DropRateConfig; label: string }> = [
 
 export const GmPanelModal: React.FC<GmPanelModalProps> = ({
   state,
+  stairsRevealed,
+  hasStairsHint = false,
   gmShowHp,
   onToggleHpOverlay,
   onUpdateSettings,
@@ -64,6 +68,7 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<'rules' | 'drops' | 'players'>('rules');
+  const stairsFound = stairsRevealed ?? state.stairsRevealed;
   const activePlayer = state.activePlayerId ? state.players[state.activePlayerId] ?? null : null;
   const [draftSettings, setDraftSettings] = useState<GameSettings>(() => ({
     ...state.settings,
@@ -134,6 +139,43 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
           </button>
         </div>
 
+        {stairsFound && (
+          <div className="pixel-divider flex flex-wrap items-center justify-between gap-3 border-b-2 bg-[#2C1E14] px-6 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <ArrowDownCircle className="h-4 w-4 shrink-0 text-[#F4C15D]" />
+              <div className="min-w-0">
+                <p className="font-display text-xs font-bold text-[#F4C15D]">
+                  {ID_STRINGS.stairsRevealed}
+                </p>
+                <p className="text-[11px] text-[#CBB796]">
+                  {state.stairsApproved
+                    ? ID_STRINGS.gmStairsStatusApproved
+                    : ID_STRINGS.gmStairsStatusReady}
+                </p>
+              </div>
+            </div>
+            {!state.stairsApproved ? (
+              <button
+                type="button"
+                onClick={onApproveStairs}
+                className="pixel-btn-moss font-display inline-flex shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs font-bold whitespace-nowrap"
+              >
+                <ArrowDownCircle className="h-3.5 w-3.5" />
+                {ID_STRINGS.gmApproveStairs}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onDescendFloor(state.floorNumber + 1)}
+                className="pixel-btn-lantern font-display inline-flex shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs font-bold whitespace-nowrap"
+              >
+                <ArrowDownCircle className="h-3.5 w-3.5" />
+                {ID_STRINGS.gmStairsDescendNowBtn} {state.floorNumber + 1}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           {tab === 'rules' && (
             <div className="space-y-5">
@@ -200,19 +242,24 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
                   {ID_STRINGS.gmResetFloor} ({state.floorNumber})
                 </button>
 
-                <button
-                  type="button"
-                  disabled={!state.stairsRevealed}
-                  onClick={onApproveStairs}
-                  className="pixel-btn-moss px-3 py-2.5 text-xs font-bold"
-                >
-                  {ID_STRINGS.gmApproveStairs}
-                </button>
+                {!stairsFound && (
+                  <button
+                    type="button"
+                    disabled
+                    onClick={onApproveStairs}
+                    className="pixel-btn-moss inline-flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-bold"
+                  >
+                    <ArrowDownCircle className="h-4 w-4" />
+                    {ID_STRINGS.gmApproveStairs}
+                  </button>
+                )}
 
                 <button
                   type="button"
                   onClick={onEndSession}
-                  className="pixel-btn-rust px-3 py-2.5 text-xs font-bold"
+                  className={`pixel-btn-rust px-3 py-2.5 text-xs font-bold ${
+                    stairsFound ? 'sm:col-span-2' : ''
+                  }`}
                 >
                   {ID_STRINGS.gmEndSession}
                 </button>
@@ -245,6 +292,14 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
                   {ID_STRINGS.gmSyncPartyBtn}
                 </button>
               </div>
+
+              {!stairsFound && (
+                <p className="pixel-inset-box px-3 py-2 text-xs text-[#CBB796]">
+                  {hasStairsHint
+                    ? ID_STRINGS.gmStairsStatusHintFound
+                    : ID_STRINGS.gmStairsStatusHidden}
+                </p>
+              )}
 
               <p className="pixel-inset-box px-3 py-2 text-xs text-[#CBB796]">
                 {ID_STRINGS.gmEndTurnHint}

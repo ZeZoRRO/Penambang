@@ -5,8 +5,10 @@ import { generateFloor } from './floor';
 import { generateRoomCode, normalizeRoomCode, roomCodeToSeed, tileKey } from './rng';
 import {
   applyLobbyEntriesToState,
+  applyPlayerMovePacket,
   canApplySimListToSettings,
   closeWaitingRoomToLobby,
+  compareStateOrder,
   createInitialGameState,
   descendToFloor,
   dropRatesToSimList,
@@ -17,12 +19,16 @@ import {
   getMiningLevel,
   getTurnControlPermissions,
   getWaitingRoomReadiness,
+  hasStairsHintDiscovered,
+  isIncomingStateNewer,
+  isStairsRevealed,
   joinWaitingRoom,
   moveActivePlayer,
   openFreshWaitingRoom,
   parseCharacterImport,
   performInvestigate,
   performMine,
+  pickNewerState,
   purchaseUpgrade,
   runDropListSimulation,
   runDropSimulation,
@@ -30,6 +36,7 @@ import {
   setPlayerReady,
   shareResources,
   simListToDropRates,
+  stampStateRevision,
   startExpeditionFromWaiting,
   syncPartyWithReport,
   updatePlayerModifiers,
@@ -677,6 +684,167 @@ test('getTurnControlPermissions restricts GM to ending turns only', () => {
   });
 });
 
+test('versioned sync merges rapid player moves, rejects stale echoes, and prevents GM endTurn undo', () => {
+  const base0 = stampStateRevision({ ...makePlayingState(), lobbyResetAt: 1000 }, true, 1000);
+  const floor = generateFloor(base0.roomSeed, base0.floorNumber);
+  assert.equal(base0.turnEpoch, 1);
+  assert.equal(base0.revision, 1);
 
+  // Stale GM copy stuck at revision 1
+  const gmStale = base0;
 
+  // Player moves north twice (rev 2, rev 3)
+  const move1 = moveActivePlayer(base0, floor, 0, -1);
+  assert.equal(move1.moved, true);
+  const pRev2 = stampStateRevision(move1.state, false, 1010, base0.revision, base0.turnEpoch);
+  const move2 = moveActivePlayer(pRev2, floor, 1, 0);
+  assert.equal(move2.moved, true);
+  const pRev3 = stampStateRevision(move2.state, false, 1020, pRev2.revision, pRev2.turnEpoch);
 
+  // GM receives move packet rev 2 then rev 3; stale rev 2 echo is ignored
+  const gmAfterMove1 = applyPlayerMovePacket(gmStale, {
+    roomCode: pRev2.roomCode,
+    lobbyResetAt: pRev2.lobbyResetAt ?? 0,
+    floorNumber: pRev2.floorNumber,
+    turnEpoch: pRev2.turnEpoch ?? 0,
+    revision: pRev2.revision ?? 0,
+    playerId: 'mock-p1',
+    x: pRev2.players['mock-p1'].x,
+    y: pRev2.players['mock-p1'].y,
+    turnMovesLeft: pRev2.turnMovesLeft,
+    updatedAt: 1010,
+  });
+  assert.ok(gmAfterMove1);
+  assert.equal(gmAfterMove1.players['mock-p1'].y, 11);
+  assert.equal(gmAfterMove1.turnMovesLeft, 9);
+
+  const gmAfterMove2 = applyPlayerMovePacket(gmAfterMove1, {
+    roomCode: pRev3.roomCode,
+    lobbyResetAt: pRev3.lobbyResetAt ?? 0,
+    floorNumber: pRev3.floorNumber,
+    turnEpoch: pRev3.turnEpoch ?? 0,
+    revision: pRev3.revision ?? 0,
+    playerId: 'mock-p1',
+    x: pRev3.players['mock-p1'].x,
+    y: pRev3.players['mock-p1'].y,
+    turnMovesLeft: pRev3.turnMovesLeft,
+    updatedAt: 1020,
+  });
+  assert.ok(gmAfterMove2);
+  assert.equal(gmAfterMove2.players['mock-p1'].x, 9);
+  assert.equal(gmAfterMove2.players['mock-p1'].y, 11);
+  assert.equal(gmAfterMove2.turnMovesLeft, 8);
+
+  // Late echo of rev 2 is rejected
+  const staleEchoRejected = applyPlayerMovePacket(gmAfterMove2, {
+    roomCode: pRev2.roomCode,
+    lobbyResetAt: pRev2.lobbyResetAt ?? 0,
+    floorNumber: pRev2.floorNumber,
+    turnEpoch: pRev2.turnEpoch ?? 0,
+    revision: pRev2.revision ?? 0,
+    playerId: 'mock-p1',
+    x: pRev2.players['mock-p1'].x,
+    y: pRev2.players['mock-p1'].y,
+    turnMovesLeft: pRev2.turnMovesLeft,
+    updatedAt: 1010,
+  });
+  assert.equal(staleEchoRejected, null);
+  assert.equal(isIncomingStateNewer(pRev3, pRev2), false);
+  assert.equal(compareStateOrder(pRev3, gmStale) > 0, true);
+
+  // Player mines/gains inventory at rev 4
+  const pRev4 = stampStateRevision(
+    {
+      ...pRev3,
+      turnActionsLeft: 1,
+      players: {
+        ...pRev3.players,
+        'mock-p1': {
+          ...pRev3.players['mock-p1'],
+          stonesBroken: 1,
+          inventory: { ...pRev3.players['mock-p1'].inventory, tumblestone: 1 },
+        },
+      },
+    },
+    false,
+    1030,
+    pRev3.revision,
+    pRev3.turnEpoch
+  );
+
+  // GM merges authoritative latest (even if metadata was stuck at gmStale) before ending turn
+  const gmBeforeEndTurn = pickNewerState(gmStale, pRev4)!;
+  const gmAfterEndTurn = stampStateRevision(
+    endTurn(gmBeforeEndTurn),
+    true,
+    1040,
+    gmBeforeEndTurn.revision,
+    gmBeforeEndTurn.turnEpoch
+  );
+
+  // Turn advanced to mock-p2 with higher turnEpoch, and Sari's position/stone/item are NOT undone!
+  assert.equal(gmAfterEndTurn.activePlayerId, 'mock-p2');
+  assert.equal(gmAfterEndTurn.turnEpoch, 2);
+  assert.equal(gmAfterEndTurn.players['mock-p1'].x, 9);
+  assert.equal(gmAfterEndTurn.players['mock-p1'].y, 11);
+  assert.equal(gmAfterEndTurn.players['mock-p1'].stonesBroken, 1);
+  assert.equal(gmAfterEndTurn.players['mock-p1'].inventory.tumblestone, 1);
+  assert.equal(gmAfterEndTurn.players['mock-p1'].fuel, 19);
+
+  // Player accepts GM's higher turnEpoch endTurn cleanly
+  assert.equal(isIncomingStateNewer(pRev4, gmAfterEndTurn), true);
+
+  // Any stray move packet from old turnEpoch 1 is rejected after GM ends turn
+  const lateMoveAfterEnd = applyPlayerMovePacket(gmAfterEndTurn, {
+    roomCode: pRev4.roomCode,
+    lobbyResetAt: pRev4.lobbyResetAt ?? 0,
+    floorNumber: pRev4.floorNumber,
+    turnEpoch: 1,
+    revision: 99,
+    playerId: 'mock-p1',
+    x: 8,
+    y: 11,
+    turnMovesLeft: 7,
+    updatedAt: 1050,
+  });
+  assert.equal(lateMoveAfterEnd, null);
+});
+
+test('isStairsRevealed falls back to broken stairs stone and hasStairsHintDiscovered detects wind hint', () => {
+  const state = makePlayingState();
+  const floor = generateFloor(state.roomSeed, state.floorNumber);
+  const stairsKey = tileKey(floor.stairsPos.x, floor.stairsPos.y);
+
+  assert.equal(isStairsRevealed(state, floor), false);
+  assert.equal(hasStairsHintDiscovered(state), false);
+
+  const withHint: MiningGameState = {
+    ...state,
+    floorChanges: {
+      ...state.floorChanges,
+      investigated: {
+        '1,1': { status: 'plain', hasBonus: true, nearStairs: true },
+      },
+    },
+  };
+  assert.equal(hasStairsHintDiscovered(withHint), true);
+  assert.equal(isStairsRevealed(withHint, floor), false);
+
+  const brokenStaleFlag: MiningGameState = {
+    ...withHint,
+    stairsRevealed: false,
+    stairsApproved: false,
+    floorChanges: {
+      ...withHint.floorChanges,
+      broken: { [stairsKey]: true },
+    },
+  };
+  assert.equal(isStairsRevealed(brokenStaleFlag, floor), true);
+
+  // Cannot descend before approval
+  assert.equal(descendToFloor(brokenStaleFlag, 2, false).floorNumber, 1);
+
+  // Can descend once GM approves even if stairsRevealed boolean lagged
+  const approved = { ...brokenStaleFlag, stairsApproved: true };
+  assert.equal(descendToFloor(approved, 2, false).floorNumber, 2);
+});
