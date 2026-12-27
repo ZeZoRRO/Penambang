@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BarChart3, Check, Copy, DoorOpen, Eye, EyeOff, Minus, Plus, RotateCcw, UserPlus, X } from 'lucide-react';
+import { BarChart3, Check, Copy, DoorOpen, Eye, EyeOff, Minus, Plus, RotateCcw, SkipForward, UserPlus, X } from 'lucide-react';
 import { CONFIG, DropRateConfig } from '../config';
 import { clampModifier, getPlayerMaxFuel } from '../game/engine';
 import { GameSettings, ItemId, MiningGameState } from '../game/types';
@@ -23,6 +23,7 @@ interface GmPanelModalProps {
   ) => void;
   onAdjustItem: (playerId: string, item: ItemId, delta: number) => void;
   onOpenDropSim?: () => void;
+  onEndActiveTurn?: () => void;
   onClose: () => void;
 }
 
@@ -59,9 +60,11 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
   onUpdatePlayer,
   onAdjustItem,
   onOpenDropSim,
+  onEndActiveTurn,
   onClose,
 }) => {
   const [tab, setTab] = useState<'rules' | 'drops' | 'players'>('rules');
+  const activePlayer = state.activePlayerId ? state.players[state.activePlayerId] ?? null : null;
   const [draftSettings, setDraftSettings] = useState<GameSettings>(() => ({
     ...state.settings,
     normalDropRates: { ...state.settings.normalDropRates },
@@ -214,6 +217,22 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
                   {ID_STRINGS.gmEndSession}
                 </button>
 
+                {onEndActiveTurn && (
+                  <button
+                    type="button"
+                    disabled={!activePlayer || state.sessionPhase !== 'playing'}
+                    onClick={onEndActiveTurn}
+                    className="pixel-btn-lantern font-display inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold sm:col-span-2"
+                  >
+                    <SkipForward className="h-4 w-4" />
+                    <span>
+                      {activePlayer
+                        ? `${ID_STRINGS.gmEndActiveTurnBtn} (${activePlayer.name})`
+                        : ID_STRINGS.gmEndActiveTurnBtn}
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -226,6 +245,10 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
                   {ID_STRINGS.gmSyncPartyBtn}
                 </button>
               </div>
+
+              <p className="pixel-inset-box px-3 py-2 text-xs text-[#CBB796]">
+                {ID_STRINGS.gmEndTurnHint}
+              </p>
 
               {syncNotice && (
                 <p className="pixel-inset-box px-3 py-2 text-xs font-bold text-[#8FB066]">
@@ -428,6 +451,16 @@ export const GmPanelModal: React.FC<GmPanelModalProps> = ({
                           style={{ backgroundColor: p.color }}
                         />
                         <span className="font-display text-xs font-bold text-[#F4C15D]">{p.name}</span>
+                        {pid === state.activePlayerId && onEndActiveTurn && (
+                          <button
+                            type="button"
+                            onClick={onEndActiveTurn}
+                            className="pixel-btn-lantern ml-1 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
+                          >
+                            <SkipForward className="h-3 w-3" />
+                            <span>{ID_STRINGS.gmEndActiveTurnBtn}</span>
+                          </button>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-xs">
                         <label className="inline-flex items-center gap-1.5 font-bold text-[#CBB796]">

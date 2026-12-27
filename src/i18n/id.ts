@@ -177,6 +177,9 @@ export const ID_STRINGS = {
   gmSyncPartyBtn: 'Sinkronkan Pemain Baru',
   gmSyncPartyNone: 'Semua pemain Owlbear sudah ada di ekspedisi.',
   gmSyncPartyDone: 'pemain baru disinkronkan ke lantai ini.',
+  gmCannotMovePlayer: 'Mode GM tidak dapat menggerakkan atau mengambil aksi pemain. Gunakan Akhiri Giliran jika diperlukan.',
+  gmEndTurnHint: 'Mode GM: hanya dapat mengakhiri giliran pemain aktif (tidak dapat menggerakkan pemain).',
+  gmEndActiveTurnBtn: 'Akhiri Giliran',
 
   // Session Summary
   sessionSummaryTitle: 'Ringkasan Akhir Ekspedisi',

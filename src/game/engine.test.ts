@@ -15,6 +15,7 @@ import {
   getAdjacentTeammates,
   getLightRadius,
   getMiningLevel,
+  getTurnControlPermissions,
   getWaitingRoomReadiness,
   joinWaitingRoom,
   moveActivePlayer,
@@ -634,6 +635,48 @@ test('GM is never included in player list and atomic lobby entries merge ready s
   assert.equal(started.players['obr-p1'].strMod, 4);
   assert.equal(started.players['obr-p2'].invMod, 5);
 });
+
+test('getTurnControlPermissions restricts GM to ending turns only', () => {
+  const state = makePlayingState();
+  assert.equal(state.activePlayerId, 'mock-p1');
+
+  // GM (even if viewing with same id as active player) cannot move/act, only end turn
+  assert.deepEqual(getTurnControlPermissions(state, 'obr-gm', 'GM', true), {
+    canActAsPlayer: false,
+    canEndTurn: true,
+  });
+  assert.deepEqual(getTurnControlPermissions(state, 'mock-p1', 'GM', true), {
+    canActAsPlayer: false,
+    canEndTurn: true,
+  });
+
+  // Active player can act and end turn
+  assert.deepEqual(getTurnControlPermissions(state, 'mock-p1', 'PLAYER', true), {
+    canActAsPlayer: true,
+    canEndTurn: true,
+  });
+
+  // Non-active player can neither act nor end turn
+  assert.deepEqual(getTurnControlPermissions(state, 'mock-p2', 'PLAYER', true), {
+    canActAsPlayer: false,
+    canEndTurn: false,
+  });
+
+  // Outside playing phase or before gate cleared, nobody can act or end turn
+  assert.deepEqual(getTurnControlPermissions({ ...state, sessionPhase: 'waiting' }, 'obr-gm', 'GM', true), {
+    canActAsPlayer: false,
+    canEndTurn: false,
+  });
+  assert.deepEqual(getTurnControlPermissions(state, 'mock-p1', 'PLAYER', false), {
+    canActAsPlayer: false,
+    canEndTurn: false,
+  });
+  assert.deepEqual(getTurnControlPermissions({ ...state, activePlayerId: null }, 'obr-gm', 'GM', true), {
+    canActAsPlayer: false,
+    canEndTurn: false,
+  });
+});
+
 
 
 

@@ -11,6 +11,7 @@ import {
   MiningGameState,
   PlatformPlayer,
   PlayerLobbyEntry,
+  PlayerRole,
   PlayerState,
   RollLogEntry,
 } from './types';
@@ -1110,6 +1111,24 @@ function advanceTurnPointer(state: MiningGameState, deductTurnFuel: boolean): Mi
     activePlayerId: nextActiveId,
     turnMovesLeft: state.settings.movePerTurn,
     turnActionsLeft: CONFIG.ACTIONS_PER_TURN,
+  };
+}
+
+export function getTurnControlPermissions(
+  state: MiningGameState,
+  viewerId: string,
+  viewerRole: PlayerRole,
+  isGateCleared = true
+): { canActAsPlayer: boolean; canEndTurn: boolean } {
+  const isPlaying =
+    state.sessionPhase === 'playing' && isGateCleared && Boolean(state.activePlayerId);
+  if (!isPlaying) {
+    return { canActAsPlayer: false, canEndTurn: false };
+  }
+  const isActivePlayer = viewerRole === 'PLAYER' && viewerId === state.activePlayerId;
+  return {
+    canActAsPlayer: isActivePlayer,
+    canEndTurn: viewerRole === 'GM' || isActivePlayer,
   };
 }
 

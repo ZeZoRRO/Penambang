@@ -40,6 +40,7 @@ import {
   getAdjacentTeammates,
   getLightRadius,
   getPlayerMaxFuel,
+  getTurnControlPermissions,
   getWaitingRoomReadiness,
   isLobbyEntryValidForState,
   isStoneBroken,
@@ -322,13 +323,12 @@ export default function App() {
     return generateFloor(gameState.roomSeed, gameState.floorNumber);
   }, [gameState?.roomSeed, gameState?.floorNumber]);
 
-  const canControlTurn = Boolean(
-    gameState &&
-      currentPlayer &&
-      gameState.sessionPhase === 'playing' &&
-      isPlayerGateCleared &&
-      (currentPlayer.id === gameState.activePlayerId || currentPlayer.role === 'GM')
-  );
+  const { canActAsPlayer, canEndTurn } = useMemo(() => {
+    if (!gameState || !currentPlayer) {
+      return { canActAsPlayer: false, canEndTurn: false };
+    }
+    return getTurnControlPermissions(gameState, currentPlayer.id, viewerRole, isPlayerGateCleared);
+  }, [gameState, currentPlayer, viewerRole, isPlayerGateCleared]);
 
   const activePlayer =
     gameState && gameState.activePlayerId
@@ -545,9 +545,12 @@ export default function App() {
 
   const handleMove = useCallback(
     async (dx: number, dy: number) => {
-      if (!gameState || !canControlTurn) {
+      if (!gameState || !canActAsPlayer) {
         if (gameState?.sessionPhase === 'playing') {
-          setFeedback({ type: 'error', message: ID_STRINGS.notYourTurn });
+          setFeedback({
+            type: 'info',
+            message: viewerRole === 'GM' ? ID_STRINGS.gmCannotMovePlayer : ID_STRINGS.notYourTurn,
+          });
         }
         return;
       }
@@ -559,13 +562,13 @@ export default function App() {
         setFeedback(res.feedback);
       }
     },
-    [gameState, canControlTurn, floor, commitState]
+    [gameState, canActAsPlayer, viewerRole, floor, commitState]
   );
 
   const handleTilePing = useCallback(
     async (tx: number, ty: number) => {
       if (!gameState || gameState.sessionPhase !== 'playing' || !currentPlayer) return;
-      if (!canControlTurn && viewerRole !== 'GM') return;
+      if (!canActAsPlayer && viewerRole !== 'GM') return;
       const actor = gameState.players[currentPlayer.id] ?? currentPlayer;
       const next = setMapPing(gameState, actor, tx, ty);
       soundEngine.playPing();
@@ -573,7 +576,7 @@ export default function App() {
       setFeedback({ type: 'info', message: `${ID_STRINGS.pingSentPrefix} ${actor.name}` });
       await commitState(next);
     },
-    [gameState, currentPlayer, canControlTurn, viewerRole, commitState]
+    [gameState, currentPlayer, canActAsPlayer, viewerRole, commitState]
   );
 
   const handleTileClick = useCallback(
@@ -591,7 +594,7 @@ export default function App() {
           setFeedback({ type: 'info', message: ID_STRINGS.stairsWaitingApproval });
           return;
         }
-        if (!canControlTurn && viewerRole !== 'GM') {
+        if (!canActAsPlayer && viewerRole !== 'GM') {
           setFeedback({ type: 'error', message: ID_STRINGS.notYourTurn });
           return;
         }
@@ -605,8 +608,11 @@ export default function App() {
         return;
       }
 
-      if (!canControlTurn) {
-        setFeedback({ type: 'error', message: ID_STRINGS.notYourTurn });
+      if (!canActAsPlayer) {
+        setFeedback({
+          type: viewerRole === 'GM' ? 'info' : 'error',
+          message: viewerRole === 'GM' ? ID_STRINGS.gmCannotMovePlayer : ID_STRINGS.notYourTurn,
+        });
         return;
       }
 
@@ -635,11 +641,11 @@ export default function App() {
         }
       }
     },
-    [gameState, canControlTurn, viewerRole, selectedTool, floor, commitState]
+    [gameState, canActAsPlayer, viewerRole, selectedTool, floor, commitState]
   );
 
   const handleEndTurn = useCallback(async () => {
-    if (!gameState || !canControlTurn) return;
+    if (!gameState || !canEndTurn) return;
     soundEngine.playTurnEnd();
     const prevPlayer = activePlayer;
     const next = endTurn(gameState);
@@ -647,7 +653,7 @@ export default function App() {
       setFeedback({ type: 'info', message: `${prevPlayer.name}: ${ID_STRINGS.outOfFuelMsg}` });
     }
     await commitState(next);
-  }, [gameState, canControlTurn, activePlayer, commitState]);
+  }, [gameState, canEndTurn, activePlayer, commitState]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -675,11 +681,11 @@ export default function App() {
       } else if (key === 'd' || e.key === 'ArrowRight') {
         e.preventDefault();
         handleMove(1, 0);
-      } else if (key === '1') {
+      } else if (key === '1' && viewerRole !== 'GM') {
         e.preventDefault();
         setPingMode(false);
         setSelectedTool('investigasi');
-      } else if (key === '2') {
+      } else if (key === '2' && viewerRole !== 'GM') {
         e.preventDefault();
         setPingMode(false);
         setSelectedTool('tambang');
@@ -688,7 +694,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isObrLauncher, windowOpen, gameState, isPlayerGateCleared, showImportModal, showShopModal, showShareModal, showGmModal, showSimModal, handleMove]);
+  }, [isObrLauncher, windowOpen, gameState, isPlayerGateCleared, viewerRole, showImportModal, showShopModal, showShareModal, showGmModal, showSimModal, handleMove]);
 
   if (isObrLauncher || !windowOpen) {
     return (
@@ -959,7 +965,7 @@ export default function App() {
               ) : (
                 <button
                   type="button"
-                  disabled={!canControlTurn && viewerRole !== 'GM'}
+                  disabled={!canActAsPlayer && viewerRole !== 'GM'}
                   onClick={() =>
                     commitState(descendToFloor(gameState, gameState.floorNumber + 1, false))
                   }
@@ -1074,7 +1080,7 @@ export default function App() {
               gmShowHp={viewerRole === 'GM' && gmShowHp}
               selectedTool={selectedTool}
               pingMode={pingMode}
-              canControlTurn={canControlTurn}
+              canControlTurn={canActAsPlayer}
               lastFeedback={feedback}
               onTileClick={handleTileClick}
               onTilePing={handleTilePing}
@@ -1096,12 +1102,12 @@ export default function App() {
                 ? 'Semua penambang kehabisan bahan bakar. GM dapat mengisi ulang bahan bakar atau mengakhiri sesi.'
                 : gameState.stairsRevealed && gameState.stairsApproved && !feedback
                 ? ID_STRINGS.stairsClickDescendHint
-                : feedback?.message ?? ID_STRINGS.selectAdjacentLitStone}
+                : feedback?.message ?? (viewerRole === 'GM' ? ID_STRINGS.gmEndTurnHint : ID_STRINGS.selectAdjacentLitStone)}
             </span>
             <div className="flex shrink-0 items-center gap-2.5">
               <button
                 type="button"
-                disabled={!canControlTurn && viewerRole !== 'GM'}
+                disabled={!canActAsPlayer && viewerRole !== 'GM'}
                 onClick={() => setPingMode((prev) => !prev)}
                 title="Klik kanan petak atau aktifkan Ping Peta"
                 className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap ${
@@ -1162,6 +1168,7 @@ export default function App() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            disabled={viewerRole === 'GM'}
             onClick={() => setSelectedTool('investigasi')}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold whitespace-nowrap ${
               selectedTool === 'investigasi' ? 'pixel-btn-lantern' : 'pixel-btn-stone'
@@ -1174,6 +1181,7 @@ export default function App() {
 
           <button
             type="button"
+            disabled={viewerRole === 'GM'}
             onClick={() => setSelectedTool('tambang')}
             className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold whitespace-nowrap ${
               selectedTool === 'tambang' ? 'pixel-btn-lantern' : 'pixel-btn-stone'
@@ -1233,7 +1241,7 @@ export default function App() {
         {/* End Turn Wooden-Lantern CTA */}
         <button
           type="button"
-          disabled={!canControlTurn}
+          disabled={!canEndTurn}
           onClick={handleEndTurn}
           className="pixel-btn-lantern font-display inline-flex items-center gap-2 px-4 py-2 text-xs font-bold whitespace-nowrap"
         >
@@ -1250,7 +1258,7 @@ export default function App() {
           player={inspectedInventoryPlayer}
           canBuy={
             viewerRole === 'GM' ||
-            (canControlTurn && inspectedInventoryPlayer.id === gameState.activePlayerId)
+            (canActAsPlayer && inspectedInventoryPlayer.id === gameState.activePlayerId)
           }
           onBuy={(kind) => {
             const res = purchaseUpgrade(gameState, inspectedInventoryPlayer.id, kind);
@@ -1271,7 +1279,7 @@ export default function App() {
           settings={gameState.settings}
           canShare={
             viewerRole === 'GM' ||
-            (canControlTurn && inspectedInventoryPlayer.id === gameState.activePlayerId)
+            (canActAsPlayer && inspectedInventoryPlayer.id === gameState.activePlayerId)
           }
           onShare={(targetId, resource, amount) => {
             const res = shareResources(
@@ -1355,6 +1363,7 @@ export default function App() {
             setShowGmModal(false);
             setShowSimModal(true);
           }}
+          onEndActiveTurn={handleEndTurn}
           onClose={() => setShowGmModal(false)}
         />
       )}
